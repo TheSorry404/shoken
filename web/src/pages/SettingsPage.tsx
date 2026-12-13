@@ -25,7 +25,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { useI18n } from '../lib/i18n';
+import { SUPPORTED_LANGUAGES, translateFormat, useI18n } from '../lib/i18n';
 import { ROLE_PRESETS, USE_CASE_OPTIONS } from '../lib/onboarding';
 import { PROVIDER_PRESETS } from '../lib/providers';
 import { ProviderLogo } from '../components/ProviderLogo';
@@ -92,7 +92,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   onProfileChanged,
   initialDiffPair = null,
 }) => {
-  const { isEn, bi } = useI18n();
+  const { bi, tf } = useI18n();
   const [settings, setSettings] = useState<SettingsPayload | null>(null);
   const [profiles, setProfiles] = useState<SavedProviderProfile[]>([]);
   const [activeProviderId, setActiveProviderId] = useState<string>('demo');
@@ -182,7 +182,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
     if (preset) {
       const matchesActive = currentSettings.providerPreset === preset.id;
-      setDraftName(isEn ? preset.nameEn : preset.name);
+      setDraftName(bi(preset.name, preset.nameEn));
       setDraftProtocol(preset.protocol);
       setDraftApiBase(matchesActive ? currentSettings.apiBase : preset.apiBase);
       setDraftApiKey(matchesActive ? currentSettings.apiKey : '');
@@ -297,7 +297,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setActiveProviderId(p.id);
     onRefreshHealth();
     onProfileChanged?.();
-    showToast(bi(`已切换至 ${p.name}`, `Switched to ${p.name}`));
+    showToast(tf('已切换至 {name}', 'Switched to {name}', { name: p.name }));
   };
 
   const handleDeleteSavedProfile = async () => {
@@ -368,7 +368,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       });
       if (res.models.length > 0) {
         setFetchedModels((prev) => ({ ...prev, [editingProviderId]: res.models }));
-        setSyncMessage(bi(`已同步 ${res.models.length} 个模型`, `Synced ${res.models.length} models`));
+        setSyncMessage(tf('已同步 {count} 个模型', 'Synced {count} models', { count: res.models.length }));
       } else {
         setSyncMessage(bi('模型列表为空', 'Empty model list'));
       }
@@ -396,7 +396,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       });
       if (res.models.length > 0) {
         setFetchedModels((prev) => ({ ...prev, [targetId]: res.models }));
-        showToast(bi(`已同步 ${res.models.length} 个模型`, `Synced ${res.models.length} models`));
+        showToast(tf('已同步 {count} 个模型', 'Synced {count} models', { count: res.models.length }));
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : bi('同步失败', 'Sync failed'));
@@ -443,7 +443,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         qdrantCollection: settings.qdrantCollection,
       });
       const stats = await api.reindexRag();
-      showToast(bi(`已重建索引（${stats.chunkCount} 切片）`, `Re-indexed ${stats.chunkCount} chunks`));
+      showToast(tf('已重建索引（{count} 切片）', 'Re-indexed {count} chunks', { count: stats.chunkCount }));
     } finally {
       setReindexing(false);
     }
@@ -473,7 +473,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
 
     if (added > 0) {
-      await persistSettings({ instructionFiles: existing }, bi(`已导入 ${added} 份文件`, `Imported ${added} file(s)`));
+      await persistSettings(
+        { instructionFiles: existing },
+        tf('已导入 {count} 份文件', 'Imported {count} file(s)', { count: added })
+      );
       setPreviewInstrId(existing[existing.length - 1]?.id ?? null);
     }
   };
@@ -738,7 +741,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                             </span>
                             <div className="min-w-0">
                               <div className="text-[14px] font-semibold truncate">
-                                {isEn ? preset.nameEn : preset.name}
+                                {bi(preset.name, preset.nameEn)}
                               </div>
                               <div className="font-mono-tech text-[11px] text-[var(--ink-muted)] truncate mt-0.5">
                                 {saved?.model || preset.defaultModel}
@@ -810,7 +813,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                             </span>
                             <div className="min-w-0">
                               <div className="text-[13.5px] font-semibold truncate">
-                                {isEn ? preset.nameEn : preset.name}
+                                {bi(preset.name, preset.nameEn)}
                               </div>
                               <div className="font-mono-tech text-[11px] text-[var(--ink-muted)] truncate mt-0.5">
                                 {saved?.model || preset.defaultModel}
@@ -845,7 +848,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <h1 className="text-[20px] font-semibold truncate">
-                          {currentPreset ? (isEn ? currentPreset.nameEn : currentPreset.name) : draftName || editingProviderId}
+                          {currentPreset ? bi(currentPreset.name, currentPreset.nameEn) : draftName || editingProviderId}
                         </h1>
                         {editingProviderId === activeProviderId && (
                           <span className="text-[11.5px] px-2 py-0.5 rounded-full bg-[var(--accent-ok-soft)] text-[var(--accent-ok)] font-medium">
@@ -855,7 +858,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       </div>
                       {currentPreset && (
                         <div className="text-[12.5px] text-[var(--ink-muted)]">
-                          {isEn ? currentPreset.noteEn : currentPreset.note}
+                          {bi(currentPreset.note, currentPreset.noteEn)}
                         </div>
                       )}
                     </div>
@@ -1258,7 +1261,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                               className="w-full px-3 py-2 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] font-mono-tech text-[12.5px]"
                             >
                               <option value="">
-                                {bi(`默认（${titleTargetDefaultModel}）`, `Default (${titleTargetDefaultModel})`)}
+                                {tf('默认（{model}）', 'Default ({model})', { model: titleTargetDefaultModel })}
                               </option>
                               {titleModelChoices.map((m) => (
                                 <option key={m} value={m}>
@@ -1494,7 +1497,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <label className="block text-[13px] font-medium">{bi('身份角色', 'Role')}</label>
                     <div className="flex flex-wrap gap-1.5">
                       {ROLE_PRESETS.map((r) => {
-                        const label = isEn ? r.en : r.zh;
+                        const label = bi(r.zh, r.en);
                         const active = (settings.userRole ?? '') === label;
                         return (
                           <button
@@ -1570,31 +1573,32 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 <div className="surface-card rounded-2xl p-6 space-y-5">
                   <div>
                     <label className="block text-[13px] font-medium mb-2">{bi('界面语言', 'Interface Language')}</label>
-                    <div className="grid grid-cols-2 gap-3">
-                      {(
-                        [
-                          { id: 'zh-CN', label: '简体中文' },
-                          { id: 'en-US', label: 'English' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() =>
-                            persistSettings(
-                              { uiLanguage: opt.id },
-                              opt.id === 'en-US' ? 'Switched to English' : '已切换为简体中文'
-                            )
-                          }
-                          className={`p-3 rounded-xl border text-[13.5px] font-medium transition btn-press cursor-pointer ${
-                            settings.uiLanguage === opt.id
-                              ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      {SUPPORTED_LANGUAGES.map((opt) => {
+                        const selected = settings.uiLanguage === opt.code;
+                        return (
+                          <button
+                            key={opt.code}
+                            type="button"
+                            onClick={() =>
+                              persistSettings(
+                                { uiLanguage: opt.code },
+                                translateFormat(opt.code, '已切换为 {lang}', 'Switched to {lang}', {
+                                  lang: opt.nativeName,
+                                })
+                              )
+                            }
+                            className={`px-3 py-2.5 rounded-xl border text-[13px] font-medium transition btn-press cursor-pointer flex items-center justify-between gap-2 ${
+                              selected
+                                ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
+                            }`}
+                          >
+                            <span className="truncate">{opt.nativeName}</span>
+                            {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -1610,8 +1614,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] text-[13.5px]"
                     >
                       <option value="auto">{bi('跟随提问语言', 'Match user prompt')}</option>
-                      <option value="zh-CN">{bi('简体中文', 'Simplified Chinese')}</option>
-                      <option value="en-US">English</option>
+                      {SUPPORTED_LANGUAGES.map((opt) => (
+                        <option key={opt.code} value={opt.code}>
+                          {opt.nativeName}
+                        </option>
+                      ))}
                     </select>
                   </div>
 

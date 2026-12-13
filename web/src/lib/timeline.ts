@@ -1,4 +1,5 @@
-import type { ContextBudgetSnapshot, LlmWireExchange, TrajectoryStep } from './types';
+import type { ContextBudgetSnapshot, LlmWireExchange, TrajectoryStep, UiLanguage } from './types';
+import { translateBi, translateFormat } from './i18n';
 
 export interface SafetyJudgeBadge {
   verdict: 'APPROVE' | 'ESCALATE' | 'DENY';
@@ -88,35 +89,39 @@ export interface RunContextDiagnostics {
   latestWire: WireContextSnapshot | null;
 }
 
-const NATIVE_TOOL_NAMES: Record<string, string> = {
-  shoken__tool_search: '检索按需工具',
-  shoken__read_artifact: '读取归档片段',
-  shoken__search_artifact: '检索归档内容',
-  shoken__update_plan: '更新任务清单',
-  shoken__ledger_upsert: '写入进度板',
-  shoken__ledger_query: '查询进度板',
-  shoken__search_findings: '检索评审成果',
-  shoken__read_finding: '读取成果详情',
+const NATIVE_TOOL_PAIRS: Record<string, [string, string]> = {
+  shoken__tool_search: ['检索按需工具', 'Search Deferred Tools'],
+  shoken__read_artifact: ['读取归档片段', 'Read Artifact Chunk'],
+  shoken__search_artifact: ['检索归档内容', 'Search Artifact'],
+  shoken__update_plan: ['更新任务清单', 'Update Task Plan'],
+  shoken__ledger_upsert: ['写入进度板', 'Update Progress Board'],
+  shoken__ledger_query: ['查询进度板', 'Query Progress Board'],
+  shoken__search_findings: ['检索评审成果', 'Search Findings'],
+  shoken__read_finding: ['读取成果详情', 'Read Finding'],
   // Legacy aliases for historical sessions migrated from Stratum
-  stratum__tool_search: '检索按需工具',
-  stratum__read_artifact: '读取归档片段',
-  stratum__search_artifact: '检索归档内容',
-  stratum__update_plan: '更新任务清单',
-  stratum__ledger_upsert: '写入进度板',
-  stratum__ledger_query: '查询进度板',
-  stratum__search_findings: '检索评审成果',
-  stratum__read_finding: '读取成果详情',
+  stratum__tool_search: ['检索按需工具', 'Search Deferred Tools'],
+  stratum__read_artifact: ['读取归档片段', 'Read Artifact Chunk'],
+  stratum__search_artifact: ['检索归档内容', 'Search Artifact'],
+  stratum__update_plan: ['更新任务清单', 'Update Task Plan'],
+  stratum__ledger_upsert: ['写入进度板', 'Update Progress Board'],
+  stratum__ledger_query: ['查询进度板', 'Query Progress Board'],
+  stratum__search_findings: ['检索评审成果', 'Search Findings'],
+  stratum__read_finding: ['读取成果详情', 'Read Finding'],
 };
 
 function cleanToolDisplayName(
   toolName: string,
   fallbackTitle: string,
-  toolDisplayNames: Record<string, string>
+  toolDisplayNames: Record<string, string>,
+  lang: UiLanguage
 ): string {
-  if (toolName && toolDisplayNames[toolName]) return toolDisplayNames[toolName]!;
-  if (toolName && NATIVE_TOOL_NAMES[toolName]) return NATIVE_TOOL_NAMES[toolName]!;
+  if (toolName && NATIVE_TOOL_PAIRS[toolName]) {
+    const [zh, en] = NATIVE_TOOL_PAIRS[toolName]!;
+    return translateBi(lang, zh, en);
+  }
+  if (lang === 'zh-CN' && toolName && toolDisplayNames[toolName]) return toolDisplayNames[toolName]!;
   const stripped = fallbackTitle.replace(/^MCP Call:\s*/i, '').trim();
-  if (stripped && toolDisplayNames[stripped]) return toolDisplayNames[stripped]!;
+  if (lang === 'zh-CN' && stripped && toolDisplayNames[stripped]) return toolDisplayNames[stripped]!;
   return stripped || toolName || fallbackTitle;
 }
 
@@ -239,7 +244,8 @@ function parseSafetyJudgeStep(step: TrajectoryStep): SafetyJudgeBadge | null {
 export function extractRunContextDiagnostics(
   steps: TrajectoryStep[],
   budget?: ContextBudgetSnapshot | null,
-  wireExchanges: LlmWireExchange[] = []
+  wireExchanges: LlmWireExchange[] = [],
+  lang: UiLanguage = 'zh-CN'
 ): RunContextDiagnostics {
   const compactionEntries: CompactionSummaryEntry[] = [];
   const seenTexts = new Set<string>();
@@ -266,7 +272,12 @@ export function extractRunContextDiagnostics(
       seenTexts.add(text.slice(0, 120));
       compactionEntries.push({
         id: 'budget_compaction_summary',
-        title: `上下文压缩摘要（已压缩 ${budget.compactedCount} 次）`,
+        title: translateFormat(
+          lang,
+          '上下文压缩摘要（已压缩 {count} 次）',
+          'Context Compaction Summary ({count}x)',
+          { count: budget.compactedCount }
+        ),
         summaryText: text,
         removedChars: 0,
         source: 'budget',
@@ -317,7 +328,11 @@ export function extractRunContextDiagnostics(
             seenTexts.add(trimmed.slice(0, 120));
             compactionEntries.push({
               id: `wire_compact_${latestChat.id}_${index}`,
-              title: '工作记忆压缩摘要（来自请求上下文）',
+              title: translateBi(
+                lang,
+                '工作记忆压缩摘要（来自请求上下文）',
+                'Compacted Working Memory (from request context)'
+              ),
               summaryText: trimmed,
               removedChars: 0,
               source: 'wire',
@@ -373,7 +388,8 @@ export function extractRunContextDiagnostics(
 
 function mergeWaveSteps(
   waveSteps: TrajectoryStep[],
-  toolDisplayNames: Record<string, string>
+  toolDisplayNames: Record<string, string>,
+  lang: UiLanguage
 ): MergedTraceItem[] {
   const items: MergedTraceItem[] = [];
   let i = 0;
@@ -387,7 +403,7 @@ function mergeWaveSteps(
         id: step.id,
         stepIndex: step.stepIndex,
         toolName,
-        displayName: cleanToolDisplayName(toolName, step.title, toolDisplayNames),
+        displayName: cleanToolDisplayName(toolName, step.title, toolDisplayNames, lang),
         argsText: step.content,
         resultText: null,
         policyNote: null,
@@ -468,8 +484,17 @@ export function buildRunTimeline(options: {
   wireExchanges?: LlmWireExchange[];
   ephemeralReplies?: Array<{ id: string; content: string; beforeStepIndex: number }>;
   toolDisplayNames?: Record<string, string>;
+  lang?: UiLanguage;
 }): TimelineBlock[] {
-  const { runId, steps, finalOutput, wireExchanges = [], ephemeralReplies = [], toolDisplayNames = {} } = options;
+  const {
+    runId,
+    steps,
+    finalOutput,
+    wireExchanges = [],
+    ephemeralReplies = [],
+    toolDisplayNames = {},
+    lang = 'zh-CN',
+  } = options;
 
   const hasNativeIntermediate = steps.some((s) => s.kind === 'answer' && Boolean(s.metadata?.intermediate));
   const syntheticSteps: TrajectoryStep[] = [];
@@ -482,7 +507,9 @@ export function buildRunTimeline(options: {
         runId,
         stepIndex: -1,
         kind: 'answer',
-        title: `阶段进度汇报 #${rec.turnIndex + 1}`,
+        title: translateFormat(lang, '阶段进度汇报 #{turn}', 'Progress Update #{turn}', {
+          turn: rec.turnIndex + 1,
+        }),
         content: rec.content,
         metadata: { intermediate: true, recoveredFromWire: true, turn: rec.turnIndex },
         tokenDelta: 0,
@@ -526,7 +553,7 @@ export function buildRunTimeline(options: {
         runId,
         stepIndex: eph.beforeStepIndex,
         kind: 'answer',
-        title: '阶段进度汇报',
+        title: translateBi(lang, '阶段进度汇报', 'Progress Update'),
         content: eph.content,
         metadata: { intermediate: true, ephemeral: true },
         tokenDelta: 0,
@@ -545,7 +572,7 @@ export function buildRunTimeline(options: {
 
   const flushWave = () => {
     if (waveBuffer.length === 0) return;
-    const mergedItems = mergeWaveSteps(waveBuffer, toolDisplayNames);
+    const mergedItems = mergeWaveSteps(waveBuffer, toolDisplayNames, lang);
     if (mergedItems.length > 0) {
       const toolCount = mergedItems.filter((it) => it.kind === 'tool').length;
       const totalLatencyMs = mergedItems.reduce(

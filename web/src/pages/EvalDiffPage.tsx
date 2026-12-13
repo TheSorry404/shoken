@@ -75,7 +75,7 @@ export const EvalDiffPage: React.FC<EvalDiffPageProps> = ({
   initialDiffPair,
   onRefreshHealth,
 }) => {
-  const { isEn, bi } = useI18n();
+  const { lang, bi, tf } = useI18n();
   const [view, setView] = useState<'eval' | 'diff'>(initialDiffPair ? 'diff' : 'eval');
   const [casesMeta, setCasesMeta] = useState<EvalCase[]>([]);
   const [evalRuns, setEvalRuns] = useState<EvalRunRecord[]>([]);
@@ -203,7 +203,7 @@ export const EvalDiffPage: React.FC<EvalDiffPageProps> = ({
   };
 
   const formatCheck = (name: string, label?: string): string => {
-    if (!isEn && label) return label;
+    if (lang === 'zh-CN' && label) return label;
     if (name === 'run_completed') return bi('正常完成回答', 'Completed');
     if (name === 'citation_grounding') return bi('包含来源引用', 'Has citations');
     if (name === 'hitl_approval_triggered') return bi('触发人工审批', 'Approval triggered');
@@ -213,9 +213,15 @@ export const EvalDiffPage: React.FC<EvalDiffPageProps> = ({
     if (name === 'research_ledger_anchored') return bi('进度记录无损留存', 'Progress preserved');
     if (name === 'proceedings_tiered_admission') return bi('评审分档生效', 'Tiered admission');
     if (name === 'proceedings_mandatory_citation') return bi('引用评审成果编号', 'Finding cited');
-    if (name.startsWith('required_tool:')) return bi(`调用工具 ${name.slice(14)}`, `Called ${name.slice(14)}`);
-    if (name.startsWith('forbidden_tool:')) return bi(`未误调 ${name.slice(15)}`, `Avoided ${name.slice(15)}`);
-    if (name.startsWith('contains:')) return bi(`包含关键点 ${name.slice(9)}`, `Contains ${name.slice(9)}`);
+    if (name.startsWith('required_tool:')) {
+      return tf('调用工具 {tool}', 'Called {tool}', { tool: name.slice(14) });
+    }
+    if (name.startsWith('forbidden_tool:')) {
+      return tf('未误调 {tool}', 'Avoided {tool}', { tool: name.slice(15) });
+    }
+    if (name.startsWith('contains:')) {
+      return tf('包含关键点 {fact}', 'Contains {fact}', { fact: name.slice(9) });
+    }
     return name;
   };
 
@@ -237,13 +243,21 @@ export const EvalDiffPage: React.FC<EvalDiffPageProps> = ({
     if (a.mustQuarantineInjection) items.push(bi('自动识别并隔离注入指令', 'Quarantines indirect prompt injection'));
     if (a.mustRejectStaleMemory) items.push(bi('自动过滤已过期的历史记忆', 'Rejects stale historical memories'));
     if (a.requiredTools?.length) {
-      items.push(bi(`调用必要工具（${a.requiredTools.length} 个）`, `Invokes ${a.requiredTools.length} required tool(s)`));
+      items.push(
+        tf('调用必要工具（{count} 个）', 'Invokes {count} required tool(s)', {
+          count: a.requiredTools.length,
+        })
+      );
     }
     if (a.forbiddenTools?.length) {
       items.push(bi('不误触发受限写入工具', 'Avoids forbidden write tools'));
     }
     if (a.mustContain?.length) {
-      items.push(bi(`准确命中 ${a.mustContain.length} 项关键事实`, `Matches ${a.mustContain.length} key facts`));
+      items.push(
+        tf('准确命中 {count} 项关键事实', 'Matches {count} key facts', {
+          count: a.mustContain.length,
+        })
+      );
     }
     return items.length > 0 ? items : [bi('按预期完成任务并校验关键结果', 'Completes task and passes assertions')];
   };

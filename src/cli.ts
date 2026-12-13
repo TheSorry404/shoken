@@ -14,7 +14,7 @@ const program = new Command();
 program
   .name('shoken')
   .description('Shoken (所見) — Findings-First Deterministic Agent Harness CLI & Web Studio')
-  .version('0.1.0');
+  .version('0.2.0');
 
 function openBrowser(url: string): void {
   const platform = process.platform;
@@ -64,7 +64,7 @@ program
         const memCount = app.memory.listMemories().length;
 
         console.log('');
-        console.log('  SHOKEN (所見) // Findings-First Agent Harness Studio v0.1.0');
+        console.log('  SHOKEN (所見) // Findings-First Agent Harness Studio v0.2.0');
         console.log('  ────────────────────────────────────────────────────────────');
         console.log(`  Local Studio : ${localUrl}`);
         console.log(`  Cloud Shell  : ${cloudUrl}`);

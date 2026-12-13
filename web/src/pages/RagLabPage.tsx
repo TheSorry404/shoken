@@ -26,7 +26,7 @@ interface QueuedFile {
 const ACCEPTED_EXT = /\.(md|markdown|txt|json|ts|tsx|js|jsx|py|yaml|yml|csv|html|xml|sql|go|rs|java|log)$/i;
 
 export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefreshHealth }) => {
-  const { bi } = useI18n();
+  const { bi, tf } = useI18n();
   const [docs, setDocs] = useState<RagDocument[]>([]);
   const [vectorBackend, setVectorBackend] = useState<VectorBackendType>('sqlite');
   const [embedModel, setEmbedModel] = useState('text-embedding-3-small');
@@ -113,9 +113,10 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
 
     if (skipped.length > 0) {
       setErrorBanner(
-        bi(
-          `已跳过不支持或超大的文件：${skipped.join(', ')}`,
-          `Skipped unsupported or oversized files: ${skipped.join(', ')}`
+        tf(
+          '已跳过不支持或超大的文件：{files}',
+          'Skipped unsupported or oversized files: {files}',
+          { files: skipped.join(', ') }
         )
       );
     } else {
@@ -154,10 +155,20 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
         });
         const totalChunks = res.results.reduce((acc, r) => acc + r.document.chunkCount, 0);
         const first = res.results[0];
+        const embedDesc =
+          first?.embeddingBackend === 'remote'
+            ? `${embedModel} (${first.embeddingDim}d)`
+            : tf('本地向量 ({dim}d)', 'local vectors ({dim}d)', { dim: first?.embeddingDim ?? 256 });
         setStatusBanner(
-          bi(
-            `已导入 ${res.count} 篇文档，共 ${totalChunks} 切片 · ${first?.embeddingBackend === 'remote' ? `${embedModel} (${first.embeddingDim}d)` : `本地向量 (${first?.embeddingDim ?? 256}d)`} → ${first?.vectorBackend === 'qdrant' ? 'Qdrant' : 'SQLite'}`,
-            `Ingested ${res.count} doc(s), ${totalChunks} chunks · ${first?.embeddingBackend === 'remote' ? `${embedModel} (${first.embeddingDim}d)` : `local vectors (${first?.embeddingDim ?? 256}d)`} → ${first?.vectorBackend === 'qdrant' ? 'Qdrant' : 'SQLite'}`
+          tf(
+            '已导入 {count} 篇文档，共 {chunks} 切片 · {embed} → {backend}',
+            'Ingested {count} doc(s), {chunks} chunks · {embed} → {backend}',
+            {
+              count: res.count,
+              chunks: totalChunks,
+              embed: embedDesc,
+              backend: first?.vectorBackend === 'qdrant' ? 'Qdrant' : 'SQLite',
+            }
           )
         );
         setQueuedFiles([]);
@@ -170,9 +181,14 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
           overlapLines,
         });
         setStatusBanner(
-          bi(
-            `已入库「${res.document.title}」（${res.document.chunkCount} 切片 · ${res.latencyMs}ms）`,
-            `Indexed "${res.document.title}" (${res.document.chunkCount} chunks · ${res.latencyMs}ms)`
+          tf(
+            '已入库「{title}」（{chunks} 切片 · {ms}ms）',
+            'Indexed "{title}" ({chunks} chunks · {ms}ms)',
+            {
+              title: res.document.title,
+              chunks: res.document.chunkCount,
+              ms: res.latencyMs,
+            }
           )
         );
         setNewTitle('');
@@ -196,9 +212,15 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
     try {
       const stats = await api.reindexRag();
       setStatusBanner(
-        bi(
-          `已完成全量重做 Embedding：${stats.documentCount} 篇 / ${stats.chunkCount} 切片 → ${stats.vectorBackend}（${stats.latencyMs}ms）`,
-          `Re-embedded ${stats.documentCount} docs / ${stats.chunkCount} chunks → ${stats.vectorBackend} (${stats.latencyMs}ms)`
+        tf(
+          '已完成全量重做 Embedding：{docs} 篇 / {chunks} 切片 → {backend}（{ms}ms）',
+          'Re-embedded {docs} docs / {chunks} chunks → {backend} ({ms}ms)',
+          {
+            docs: stats.documentCount,
+            chunks: stats.chunkCount,
+            backend: stats.vectorBackend,
+            ms: stats.latencyMs,
+          }
         )
       );
       await loadDocs();
@@ -378,7 +400,7 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
                 {result.latencyMs}ms · {result.tokensUsed}/{result.tokenBudget} tok
                 {result.quarantinedCount > 0 && (
                   <span className="text-[var(--accent-danger)] ml-2">
-                    {bi(`已隔离 ${result.quarantinedCount} 块`, `${result.quarantinedCount} quarantined`)}
+                    {tf('已隔离 {count} 块', '{count} quarantined', { count: result.quarantinedCount })}
                   </span>
                 )}
               </div>
@@ -430,7 +452,7 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
 
           <div className="space-y-2.5">
             <div className="text-[12.5px] font-medium text-[var(--ink-secondary)] px-1 flex items-center justify-between">
-              <span>{bi(`文档库 (${docs.length})`, `Corpus (${docs.length})`)}</span>
+              <span>{tf('文档库 ({count})', 'Corpus ({count})', { count: docs.length })}</span>
               <span className="text-[11.5px] text-[var(--ink-muted)]">{bi('支持拖入文件', 'Drop files here')}</span>
             </div>
             {docs.map((doc) => (
@@ -648,7 +670,7 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
                 {ingesting
                   ? bi('切分并向量化...', 'Chunking & Embedding...')
                   : modalTab === 'upload'
-                    ? bi(`导入并向量化 (${queuedFiles.length})`, `Ingest & Embed (${queuedFiles.length})`)
+                    ? tf('导入并向量化 ({count})', 'Ingest & Embed ({count})', { count: queuedFiles.length })
                     : bi('导入并向量化', 'Chunk & Embed')}
               </button>
             </div>

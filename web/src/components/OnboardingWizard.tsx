@@ -15,7 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { useI18n } from '../lib/i18n';
+import { SUPPORTED_LANGUAGES, useI18n } from '../lib/i18n';
 import { INSTRUCT_TEMPLATES, ROLE_PRESETS, USE_CASE_OPTIONS } from '../lib/onboarding';
 import { PROVIDER_PRESETS } from '../lib/providers';
 import { ProviderLogo } from './ProviderLogo';
@@ -57,7 +57,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   onComplete,
   onSkip,
 }) => {
-  const { isEn, bi } = useI18n();
+  const { bi } = useI18n();
   const [step, setStep] = useState<0 | 1 | 2 | 3>(0);
   const [saving, setSaving] = useState(false);
 
@@ -372,30 +372,21 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                     <label className="block text-[13px] font-medium text-[var(--ink-secondary)] mb-2">
                       {bi('界面语言', 'Interface')}
                     </label>
-                    <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-[var(--bg-recessed)]">
-                      {(
-                        [
-                          { id: 'zh-CN', label: '简体中文' },
-                          { id: 'en-US', label: 'English' },
-                        ] as const
-                      ).map((l) => (
-                        <button
-                          key={l.id}
-                          type="button"
-                          onClick={() => {
-                            setUiLang(l.id);
-                            onUiLanguageChange(l.id);
-                          }}
-                          className={`py-2 rounded-xl text-[13px] transition cursor-pointer ${
-                            uiLang === l.id
-                              ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] font-medium shadow-xs'
-                              : 'text-[var(--ink-secondary)]'
-                          }`}
-                        >
-                          {l.label}
-                        </button>
+                    <select
+                      value={uiLang}
+                      onChange={(e) => {
+                        const next = e.target.value as UiLanguage;
+                        setUiLang(next);
+                        onUiLanguageChange(next);
+                      }}
+                      className="w-full px-4 py-2.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[13.5px]"
+                    >
+                      {SUPPORTED_LANGUAGES.map((l) => (
+                        <option key={l.code} value={l.code}>
+                          {l.nativeName}
+                        </option>
                       ))}
-                    </div>
+                    </select>
                   </div>
                   <div>
                     <label className="block text-[13px] font-medium text-[var(--ink-secondary)] mb-2">
@@ -407,8 +398,11 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                       className="w-full px-4 py-2.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[13.5px]"
                     >
                       <option value="auto">{bi('跟随提问语言', 'Match prompt')}</option>
-                      <option value="zh-CN">{bi('简体中文', 'Simplified Chinese')}</option>
-                      <option value="en-US">English</option>
+                      {SUPPORTED_LANGUAGES.map((l) => (
+                        <option key={l.code} value={l.code}>
+                          {l.nativeName}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -560,7 +554,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                       <button
                         key={tpl.id}
                         type="button"
-                        onClick={() => setCustomSystemPrompt(isEn ? tpl.promptEn : tpl.promptZh)}
+                        onClick={() => setCustomSystemPrompt(bi(tpl.promptZh, tpl.promptEn))}
                         className="text-[12px] px-2.5 py-1 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] hover:border-[var(--accent-primary)] text-[var(--ink-secondary)] hover:text-[var(--accent-primary)] transition cursor-pointer"
                       >
                         + {bi(tpl.zh, tpl.en)}
@@ -637,7 +631,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                       }`}
                     >
                       <ProviderLogo id={pid} size={18} className="shrink-0" />
-                      <span className="truncate">{isEn ? preset.nameEn : preset.name}</span>
+                      <span className="truncate">{bi(preset.name, preset.nameEn)}</span>
                     </button>
                   );
                 })}

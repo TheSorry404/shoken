@@ -5,6 +5,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Globe,
   Layers,
   Loader2,
   MessageSquarePlus,
@@ -28,7 +29,15 @@ import {
   isRemoteShell,
   saveDaemonConnection,
 } from './lib/connection';
-import { I18nProvider } from './lib/i18n';
+import {
+  I18nProvider,
+  SUPPORTED_LANGUAGES,
+  detectBrowserLanguage,
+  isSupportedLanguage,
+  normalizeUiLanguage,
+  translateBi,
+  translateFormat,
+} from './lib/i18n';
 import type { HealthResponse, SavedProviderProfile, SessionRecord, SettingsPayload, UiLanguage } from './lib/types';
 import { OnboardingWizard } from './components/OnboardingWizard';
 import { WorkbenchPage } from './pages/WorkbenchPage';
@@ -60,7 +69,7 @@ function writeLocalArchivedIds(ids: Set<string>): void {
   }
 }
 
-function groupSessionsByDate(sessions: SessionRecord[], isEn: boolean) {
+function groupSessionsByDate(sessions: SessionRecord[], lang: UiLanguage) {
   const now = Date.now();
   const oneDay = 86_400_000;
   const sevenDays = 7 * oneDay;
@@ -78,9 +87,9 @@ function groupSessionsByDate(sessions: SessionRecord[], isEn: boolean) {
   }
 
   return [
-    { label: isEn ? 'Today' : '今天', items: today },
-    { label: isEn ? 'Previous 7 Days' : '近 7 天', items: week },
-    { label: isEn ? 'Earlier' : '更早', items: earlier },
+    { label: translateBi(lang, '今天', 'Today'), items: today },
+    { label: translateBi(lang, '近 7 天', 'Previous 7 Days'), items: week },
+    { label: translateBi(lang, '更早', 'Earlier'), items: earlier },
   ].filter((g) => g.items.length > 0);
 }
 
@@ -127,10 +136,9 @@ export const App: React.FC = () => {
     );
   });
   const [uiLanguage, setUiLanguage] = useState<UiLanguage>(() => {
-    return (
-      ((localStorage.getItem('shoken-lang') || localStorage.getItem('stratum-lang')) as UiLanguage) ||
-      'zh-CN'
-    );
+    const stored = localStorage.getItem('shoken-lang') || localStorage.getItem('stratum-lang');
+    if (stored) return normalizeUiLanguage(stored);
+    return detectBrowserLanguage();
   });
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [diffPair, setDiffPair] = useState<{ a: string; b: string } | null>(null);
@@ -193,7 +201,7 @@ export const App: React.FC = () => {
     api
       .getSettings()
       .then((res) => {
-        if (res.settings.uiLanguage === 'zh-CN' || res.settings.uiLanguage === 'en-US') {
+        if (isSupportedLanguage(res.settings.uiLanguage)) {
           setUiLanguage(res.settings.uiLanguage);
         }
         if (res.settings.onboardingCompleted === false) {
@@ -269,7 +277,12 @@ export const App: React.FC = () => {
     }
   }, [editingSessionId]);
 
-  const isEn = uiLanguage === 'en-US';
+  const bi = useCallback((zh: string, en: string) => translateBi(uiLanguage, zh, en), [uiLanguage]);
+  const tf = useCallback(
+    (zhTpl: string, enTpl: string, vars: Record<string, string | number>) =>
+      translateFormat(uiLanguage, zhTpl, enTpl, vars),
+    [uiLanguage]
+  );
   const effectiveSessions = useMemo(
     () =>
       sessions.map((s) => ({
@@ -287,8 +300,8 @@ export const App: React.FC = () => {
     [effectiveSessions]
   );
   const sessionGroups = useMemo(
-    () => groupSessionsByDate(activeSessions, isEn),
-    [activeSessions, isEn]
+    () => groupSessionsByDate(activeSessions, uiLanguage),
+    [activeSessions, uiLanguage]
   );
   const selectedSessionTitle = useMemo(
     () => effectiveSessions.find((s) => s.id === selectedSessionId)?.title,
@@ -457,7 +470,7 @@ export const App: React.FC = () => {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => void handleCommitRename()}
               className="p-1 rounded-md text-[var(--accent-ok)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
-              title={isEn ? 'Save' : '保存'}
+              title={bi('保存', 'Save')}
             >
               <Check className="w-3.5 h-3.5" />
             </button>
@@ -466,7 +479,7 @@ export const App: React.FC = () => {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setEditingSessionId(null)}
               className="p-1 rounded-md text-[var(--ink-muted)] hover:bg-[var(--bg-hover)] cursor-pointer shrink-0"
-              title={isEn ? 'Cancel' : '取消'}
+              title={bi('取消', 'Cancel')}
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -478,7 +491,7 @@ export const App: React.FC = () => {
               {isRunning && (
                 <span
                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] text-[10.5px] font-medium shrink-0"
-                  title={isEn ? 'Task running in background' : '后端任务运行中'}
+                  title={bi('后端任务运行中', 'Task running in background')}
                 >
                   <Loader2 className="w-3 h-3 animate-spin" />
                 </span>
@@ -486,7 +499,7 @@ export const App: React.FC = () => {
               {!isRunning && isAwaiting && (
                 <span
                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-[var(--accent-warn-soft)] text-[var(--accent-warn)] text-[10.5px] font-medium shrink-0"
-                  title={isEn ? 'Awaiting approval' : '等待人工审批'}
+                  title={bi('等待人工审批', 'Awaiting approval')}
                 >
                   <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse-dot" />
                 </span>
@@ -499,7 +512,7 @@ export const App: React.FC = () => {
                     ? 'inline-flex bg-[var(--bg-surface)] text-[var(--ink-primary)]'
                     : 'hidden group-hover:inline-flex'
                 }`}
-                title={isEn ? 'More actions' : '更多操作'}
+                title={bi('更多操作', 'More actions')}
               >
                 <MoreHorizontal className="w-3.5 h-3.5" />
               </button>
@@ -515,31 +528,43 @@ export const App: React.FC = () => {
       {remoteShell && daemonState !== 'connected' ? (
         <div className="min-h-screen w-screen bg-[var(--bg-canvas)] text-[var(--ink-primary)] flex items-start justify-center px-6 pt-[12vh] pb-12 overflow-y-auto">
           <div className="w-full max-w-[460px] space-y-6 animate-view-in">
-            <div className="flex items-center gap-2.5">
-              <span className="w-8 h-8 rounded-lg bg-[var(--ink-primary)] text-[var(--bg-surface)] flex items-center justify-center shrink-0">
-                <Layers className="w-4 h-4" />
-              </span>
-              <span className="text-[18px] font-semibold tracking-tight">Shoken</span>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="w-8 h-8 rounded-lg bg-[var(--ink-primary)] text-[var(--bg-surface)] flex items-center justify-center shrink-0">
+                  <Layers className="w-4 h-4" />
+                </span>
+                <span className="text-[18px] font-semibold tracking-tight">Shoken</span>
+              </div>
+              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-secondary)]">
+                <Globe className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                <select
+                  value={uiLanguage}
+                  onChange={(e) => setUiLanguage(e.target.value as UiLanguage)}
+                  aria-label={bi('界面语言', 'Interface Language')}
+                  className="bg-transparent text-[12px] text-[var(--ink-primary)] focus:outline-none cursor-pointer"
+                >
+                  {SUPPORTED_LANGUAGES.map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.nativeName}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
 
             <div className="space-y-1.5">
               <h1 className="text-[22px] font-semibold tracking-tight m-0">
                 {daemonState === 'checking'
-                  ? isEn
-                    ? 'Connecting to Local Engine...'
-                    : '正在连接本地 Shoken 引擎...'
+                  ? bi('正在连接本地 Shoken 引擎...', 'Connecting to Local Engine...')
                   : daemonState === 'unauthorized'
-                    ? isEn
-                      ? 'Pairing Token Required'
-                      : '需要本地配对密钥'
-                    : isEn
-                      ? 'Connect Local Shoken Engine'
-                      : '连接本地 Shoken 引擎'}
+                    ? bi('需要本地配对密钥', 'Pairing Token Required')
+                    : bi('连接本地 Shoken 引擎', 'Connect Local Shoken Engine')}
               </h1>
               <p className="text-[13.5px] text-[var(--ink-secondary)] leading-relaxed m-0">
-                {isEn
-                  ? 'Start Shoken on your computer. All API keys, SQLite memory, and MCP tools stay 100% local on 127.0.0.1.'
-                  : '在本机终端启动 Shoken 后即可无缝连接；所有 API Key、数据库与 MCP 工具均仅运行于本机 127.0.0.1。'}
+                {bi(
+                  '在本机终端启动 Shoken 后即可无缝连接；所有 API Key、数据库与 MCP 工具均仅运行于本机 127.0.0.1。',
+                  'Start Shoken on your computer. All API keys, SQLite memory, and MCP tools stay 100% local on 127.0.0.1.'
+                )}
               </p>
             </div>
 
@@ -547,23 +572,23 @@ export const App: React.FC = () => {
               <div className="flex items-center justify-between text-[12px] text-[var(--ink-muted)]">
                 <span className="inline-flex items-center gap-1.5">
                   <Terminal className="w-3.5 h-3.5" />
-                  {isEn ? 'Run locally to auto-pair' : '本机执行以下命令自动配对打开'}
+                  {bi('本机执行以下命令自动配对打开', 'Run locally to auto-pair')}
                 </span>
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard?.writeText('npx shoken web --cloud').catch(() => {});
+                    navigator.clipboard?.writeText('npx shoken --cloud').catch(() => {});
                     setCopiedCmd(true);
                     setTimeout(() => setCopiedCmd(false), 1500);
                   }}
                   className="inline-flex items-center gap-1 text-[var(--accent-primary)] hover:underline cursor-pointer"
                 >
                   {copiedCmd ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copiedCmd ? (isEn ? 'Copied' : '已复制') : isEn ? 'Copy' : '复制'}
+                  {copiedCmd ? bi('已复制', 'Copied') : bi('复制', 'Copy')}
                 </button>
               </div>
               <pre className="font-mono-tech text-[13px] px-3 py-2.5 rounded-xl bg-[var(--bg-recessed)] text-[var(--ink-primary)] m-0 overflow-x-auto">
-                npx shoken web --cloud
+                npx shoken --cloud
               </pre>
             </div>
 
@@ -571,7 +596,7 @@ export const App: React.FC = () => {
               <div className="grid grid-cols-3 gap-2.5">
                 <div className="col-span-1 space-y-1">
                   <label className="block text-[12px] text-[var(--ink-secondary)]">
-                    {isEn ? 'Port' : '本地端口'}
+                    {bi('本地端口', 'Port')}
                   </label>
                   <input
                     type="text"
@@ -582,7 +607,7 @@ export const App: React.FC = () => {
                 </div>
                 <div className="col-span-2 space-y-1">
                   <label className="block text-[12px] text-[var(--ink-secondary)]">
-                    {isEn ? 'Pairing Token' : '配对 Token（来自终端输出）'}
+                    {bi('配对 Token（来自终端输出）', 'Pairing Token')}
                   </label>
                   <input
                     type="password"
@@ -603,7 +628,7 @@ export const App: React.FC = () => {
                 className="w-full py-2.5 rounded-xl bg-[var(--ink-primary)] text-[var(--bg-surface)] text-[13.5px] font-medium inline-flex items-center justify-center gap-2 btn-press cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-4 h-4 ${daemonState === 'checking' ? 'animate-spin' : ''}`} />
-                {isEn ? 'Connect Local Engine' : '检测并连接本地引擎'}
+                {bi('检测并连接本地引擎', 'Connect Local Engine')}
               </button>
             </div>
           </div>
@@ -650,7 +675,7 @@ export const App: React.FC = () => {
                 type="button"
                 onClick={() => setSidebarOpen(false)}
                 className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] btn-press cursor-pointer"
-                title={isEn ? 'Collapse sidebar' : '收起侧边栏'}
+                title={bi('收起侧边栏', 'Collapse sidebar')}
               >
                 <PanelLeftClose className="w-4 h-4" />
               </button>
@@ -668,7 +693,7 @@ export const App: React.FC = () => {
                 }`}
               >
                 <MessageSquarePlus className="w-4 h-4 text-[var(--accent-primary)]" />
-                <span>{isEn ? 'New Chat' : '新对话'}</span>
+                <span>{bi('新对话', 'New Chat')}</span>
               </button>
             </div>
 
@@ -681,7 +706,7 @@ export const App: React.FC = () => {
             >
               {sessionGroups.length === 0 && archivedSessions.length === 0 ? (
                 <div className="px-3 py-10 text-center text-[12px] text-[var(--ink-muted)]">
-                  {isEn ? 'No conversations yet' : '暂无历史对话'}
+                  {bi('暂无历史对话', 'No conversations yet')}
                 </div>
               ) : (
                 <>
@@ -704,7 +729,9 @@ export const App: React.FC = () => {
                         <span className="inline-flex items-center gap-1.5">
                           <Archive className="w-3.5 h-3.5 opacity-75" />
                           <span>
-                            {isEn ? `Archived (${archivedSessions.length})` : `已存档 (${archivedSessions.length})`}
+                            {tf('已存档 ({count})', 'Archived ({count})', {
+                              count: archivedSessions.length,
+                            })}
                           </span>
                         </span>
                         <ChevronRight
@@ -749,7 +776,7 @@ export const App: React.FC = () => {
                   >
                     <span className="inline-flex items-center gap-2.5">
                       <Icon className="w-4 h-4 opacity-80" />
-                      <span>{isEn ? item.en : item.zh}</span>
+                      <span>{bi(item.zh, item.en)}</span>
                     </span>
                   </button>
                 );
@@ -765,12 +792,8 @@ export const App: React.FC = () => {
                   className="p-1.5 rounded-lg text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] btn-press cursor-pointer shrink-0"
                   title={
                     theme === 'paper'
-                      ? isEn
-                        ? 'Dark Mode'
-                        : '深色外观'
-                      : isEn
-                        ? 'Light Mode'
-                        : '浅色外观'
+                      ? bi('深色外观', 'Dark Mode')
+                      : bi('浅色外观', 'Light Mode')
                   }
                 >
                   {theme === 'paper' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
@@ -839,7 +862,7 @@ export const App: React.FC = () => {
               className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center gap-2 cursor-pointer"
             >
               <Pencil className="w-3.5 h-3.5 text-[var(--ink-secondary)]" />
-              <span>{isEn ? 'Rename' : '重命名'}</span>
+              <span>{bi('重命名', 'Rename')}</span>
             </button>
             <button
               type="button"
@@ -849,12 +872,12 @@ export const App: React.FC = () => {
               {sessionMenu.session.archived ? (
                 <>
                   <ArchiveRestore className="w-3.5 h-3.5 text-[var(--ink-secondary)]" />
-                  <span>{isEn ? 'Unarchive' : '取消存档'}</span>
+                  <span>{bi('取消存档', 'Unarchive')}</span>
                 </>
               ) : (
                 <>
                   <Archive className="w-3.5 h-3.5 text-[var(--ink-secondary)]" />
-                  <span>{isEn ? 'Archive' : '存档'}</span>
+                  <span>{bi('存档', 'Archive')}</span>
                 </>
               )}
             </button>
@@ -865,7 +888,7 @@ export const App: React.FC = () => {
               className="w-full px-2.5 py-1.5 rounded-lg text-left text-[12.5px] text-[var(--accent-danger)] hover:bg-[var(--accent-danger-soft)] flex items-center gap-2 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span>{isEn ? 'Delete' : '删除'}</span>
+              <span>{bi('删除', 'Delete')}</span>
             </button>
           </div>
         )}

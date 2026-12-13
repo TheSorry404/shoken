@@ -174,8 +174,16 @@ export interface RagRetrievedChunk {
 }
 
 export type VectorBackendType = 'sqlite' | 'qdrant';
-export type UiLanguage = 'zh-CN' | 'en-US';
-export type ReplyLanguage = 'auto' | 'zh-CN' | 'en-US';
+export type UiLanguage =
+  | 'zh-CN'
+  | 'zh-TW'
+  | 'en-US'
+  | 'ja-JP'
+  | 'ko-KR'
+  | 'fr-FR'
+  | 'de-DE'
+  | 'es-ES';
+export type ReplyLanguage = 'auto' | UiLanguage;
 
 export interface RagSearchResponse {
   query: string;

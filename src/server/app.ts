@@ -176,7 +176,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     const mcpStatuses = app.mcp.listStatuses();
     return c.json({
       status: 'ok',
-      version: '0.1.0',
+      version: '0.2.0',
       provider: cfg.provider,
       model: cfg.model,
       stats: {
@@ -793,8 +793,12 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
         qdrantUrl: z.string().optional(),
         qdrantApiKey: z.string().optional(),
         qdrantCollection: z.string().optional(),
-        uiLanguage: z.enum(['zh-CN', 'en-US']).optional(),
-        replyLanguage: z.enum(['auto', 'zh-CN', 'en-US']).optional(),
+        uiLanguage: z
+          .enum(['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE', 'es-ES'])
+          .optional(),
+        replyLanguage: z
+          .enum(['auto', 'zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE', 'es-ES'])
+          .optional(),
         temperature: z.number().min(0).max(2).optional(),
         defaultMaxSteps: z.number().int().min(1).max(500).optional(),
         autoRecordMemory: z.boolean().optional(),

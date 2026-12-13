@@ -121,7 +121,7 @@ export const McpPolicyPage: React.FC<{
   onOpenSidebar?: () => void;
   onRefreshHealth: () => void;
 }> = ({ sidebarOpen = true, onOpenSidebar, onRefreshHealth }) => {
-  const { isEn, bi } = useI18n();
+  const { bi, tf } = useI18n();
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   const [rules, setRules] = useState<PolicyRule[]>([]);
   const [selection, setSelection] = useState<LeftSelection>({ kind: 'server', id: 'workspace' });
@@ -258,7 +258,7 @@ export const McpPolicyPage: React.FC<{
       setServers(res.servers);
       flashToast(
         res.updated > 0
-          ? bi(`已由模型更新 ${res.updated} 个工具名称`, `Renamed ${res.updated} tools`)
+          ? tf('已由模型更新 {count} 个工具名称', 'Renamed {count} tools', { count: res.updated })
           : bi('工具名称已是最新', 'Tool names up to date')
       );
     } catch {
@@ -290,8 +290,8 @@ export const McpPolicyPage: React.FC<{
   const fillPreset = (preset: McpPreset) => {
     setConnectError(null);
     setSrvId(preset.id);
-    setSrvName(isEn ? preset.nameEn : preset.nameZh);
-    setSrvDesc(isEn ? preset.descEn : preset.descZh);
+    setSrvName(bi(preset.nameZh, preset.nameEn));
+    setSrvDesc(bi(preset.descZh, preset.descEn));
     setSrvTransport(preset.transport);
     setSrvUrl(preset.url ?? '');
     setSrvToken('');

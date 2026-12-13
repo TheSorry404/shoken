@@ -6,7 +6,7 @@ import { ToggleSwitch } from '../components/ToggleSwitch';
 import type { MemoryEntry, MemoryGateEvaluation, MemoryTier } from '../lib/types';
 
 export const MemoryCortexPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefreshHealth }) => {
-  const { bi } = useI18n();
+  const { bi, tf } = useI18n();
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
   const [tierFilter, setTierFilter] = useState<MemoryTier | 'all'>('all');
 
@@ -205,7 +205,7 @@ export const MemoryCortexPage: React.FC<{ onRefreshHealth: () => void }> = ({ on
         <div className="space-y-3">
           <div className="flex items-center justify-between flex-wrap gap-2">
             <span className="text-[13px] font-medium text-[var(--ink-secondary)]">
-              {bi(`全部记忆 (${memories.length})`, `Stored Memories (${memories.length})`)}
+              {tf('全部记忆 ({count})', 'Stored Memories ({count})', { count: memories.length })}
             </span>
             <div className="inline-flex rounded-xl p-1 bg-[var(--bg-recessed)] text-[12px]">
               {(['all', 'procedural', 'semantic', 'episodic'] as const).map((t) => (

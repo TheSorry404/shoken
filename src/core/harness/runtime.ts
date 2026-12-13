@@ -917,12 +917,20 @@ export class HarnessRuntime {
    * Never mixes per-turn RAG or Memory into messages[0] so prompt caches hit across turns.
    */
   private buildImmutableSystemPrefix(cfg: ProviderConfig): { text: string; hash: string } {
+    const replyLangMap: Record<string, string> = {
+      'zh-CN':
+        '4. Always respond in concise, well-structured Simplified Chinese (简体中文), keeping standard technical terms in English.',
+      'zh-TW':
+        '4. Always respond in concise, well-structured Traditional Chinese (繁體中文), keeping standard technical terms in English.',
+      'en-US': '4. Always respond in clear, concise English.',
+      'ja-JP': '4. Always respond in clear, natural Japanese (日本語).',
+      'ko-KR': '4. Always respond in clear, natural Korean (한국어).',
+      'fr-FR': '4. Always respond in clear, natural French (Français).',
+      'de-DE': '4. Always respond in clear, natural German (Deutsch).',
+      'es-ES': '4. Always respond in clear, natural Spanish (Español).',
+    };
     const replyLangDirective =
-      cfg.replyLanguage === 'zh-CN'
-        ? '4. Always respond in concise, well-structured Simplified Chinese (简体中文), keeping standard technical terms in English.'
-        : cfg.replyLanguage === 'en-US'
-          ? '4. Always respond in clear, concise English.'
-          : '4. Respond in the same language as the user prompt.';
+      replyLangMap[cfg.replyLanguage] ?? '4. Respond in the same language as the user prompt.';
 
     const enabledInstructionFiles = (cfg.instructionFiles ?? []).filter(
       (f) => f.enabled && f.content.trim().length > 0

@@ -18,7 +18,7 @@ function stripZeroWidth(children: React.ReactNode): React.ReactNode {
 
 function renderWithCitations(
   children: React.ReactNode,
-  bi: (zh: string, en: string) => string,
+  tf: (zh: string, en: string, vars: Record<string, string | number>) => string,
   onCitationClick?: (citationId: number) => void
 ): React.ReactNode {
   return React.Children.map(children, (child) => {
@@ -35,7 +35,7 @@ function renderWithCitations(
             type="button"
             onClick={() => onCitationClick?.(id)}
             className="font-mono-tech inline-flex items-center justify-center mx-0.5 px-1.5 py-0.2 text-[11px] font-medium rounded bg-[var(--accent-rag-soft)] text-[var(--accent-rag)] hover:opacity-80 transition cursor-pointer align-baseline"
-            title={bi(`查看知识库引用 [${id}]`, `Inspect citation [${id}]`)}
+            title={tf('查看知识库引用 [{id}]', 'Inspect citation [{id}]', { id })}
           >
             {part}
           </button>
@@ -115,16 +115,16 @@ function normalizeStreamingMarkdown(raw: string, streaming?: boolean): string {
 
 export const MarkdownView: React.FC<MarkdownViewProps> = React.memo(
   ({ text, streaming = false, onCitationClick }) => {
-    const { bi } = useI18n();
+    const { tf } = useI18n();
     const normalized = useMemo(() => normalizeStreamingMarkdown(text, streaming), [text, streaming]);
 
     const components: Components = useMemo(
       () => ({
-        p: ({ children }) => <p>{renderWithCitations(children, bi, onCitationClick)}</p>,
-        li: ({ children }) => <li>{renderWithCitations(children, bi, onCitationClick)}</li>,
-        td: ({ children }) => <td>{renderWithCitations(children, bi, onCitationClick)}</td>,
-        th: ({ children }) => <th>{renderWithCitations(children, bi, onCitationClick)}</th>,
-        strong: ({ children }) => <strong>{renderWithCitations(stripZeroWidth(children), bi, onCitationClick)}</strong>,
+        p: ({ children }) => <p>{renderWithCitations(children, tf, onCitationClick)}</p>,
+        li: ({ children }) => <li>{renderWithCitations(children, tf, onCitationClick)}</li>,
+        td: ({ children }) => <td>{renderWithCitations(children, tf, onCitationClick)}</td>,
+        th: ({ children }) => <th>{renderWithCitations(children, tf, onCitationClick)}</th>,
+        strong: ({ children }) => <strong>{renderWithCitations(stripZeroWidth(children), tf, onCitationClick)}</strong>,
         blockquote: ({ children }) => <blockquote>{children}</blockquote>,
         table: ({ children }) => (
           <div className="md-table-wrap">
@@ -137,7 +137,7 @@ export const MarkdownView: React.FC<MarkdownViewProps> = React.memo(
           </a>
         ),
       }),
-      [bi, onCitationClick]
+      [tf, onCitationClick]
     );
 
     return (

@@ -758,4 +758,65 @@ describe('Shoken Agent Harness End-to-End', () => {
     const pairing = (await localReq.json()) as { cloudShellUrl: string };
     assert.ok(pairing.cloudShellUrl.startsWith('https://app.shoken.app/#token='));
   });
+
+  it('persists all 8 UI/reply languages via /api/settings and verifies 100% locale catalog parity', async () => {
+    const { createHttpApp } = await import('../src/server/app.js');
+    const httpApp = createHttpApp(app, { port: 4390 });
+
+    const langs = ['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE', 'es-ES'] as const;
+    for (const code of langs) {
+      const res = await httpApp.request('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uiLanguage: code, replyLanguage: code }),
+      });
+      assert.equal(res.status, 200, `Expected 200 for language ${code}`);
+      const data = (await res.json()) as { settings: { uiLanguage: string; replyLanguage: string } };
+      assert.equal(data.settings.uiLanguage, code);
+      assert.equal(data.settings.replyLanguage, code);
+    }
+
+    // Restore default settings
+    await httpApp.request('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ uiLanguage: 'zh-CN', replyLanguage: 'auto' }),
+    });
+
+    // Verify all 6 non-source locale files have identical 100% keyset parity & valid placeholders
+    const ts = await import('typescript');
+    const localeDir = path.resolve(process.cwd(), 'web/src/lib/locales');
+    const localeCodes = ['zh-TW', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE', 'es-ES'];
+    const parsedMaps: Record<string, Map<string, string>> = {};
+
+    for (const code of localeCodes) {
+      const file = path.join(localeDir, `${code}.ts`);
+      assert.ok(fs.existsSync(file), `Locale file missing: ${file}`);
+      const src = fs.readFileSync(file, 'utf8');
+      const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+      const map = new Map<string, string>();
+      const visit = (node: import('typescript').Node) => {
+        if (ts.isPropertyAssignment(node) && ts.isStringLiteralLike(node.name) && ts.isStringLiteralLike(node.initializer)) {
+          map.set(node.name.text, node.initializer.text);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+      assert.ok(map.size >= 500, `Locale ${code} unexpectedly small: ${map.size}`);
+      parsedMaps[code] = map;
+    }
+
+    const referenceKeys = Array.from(parsedMaps['ja-JP']!.keys());
+    for (const code of localeCodes) {
+      const map = parsedMaps[code]!;
+      assert.equal(map.size, referenceKeys.length, `Locale ${code} key count mismatch`);
+      for (const k of referenceKeys) {
+        const val = map.get(k);
+        assert.ok(typeof val === 'string' && val.trim().length > 0, `Locale ${code} missing key: ${k}`);
+        const expectedPh = Array.from(k.matchAll(/\{([a-zA-Z0-9_]+)\}/g)).map((m) => m[1]!).sort();
+        const actualPh = Array.from(val.matchAll(/\{([a-zA-Z0-9_]+)\}/g)).map((m) => m[1]!).sort();
+        assert.deepEqual(actualPh, expectedPh, `Locale ${code} placeholder mismatch for key: ${k}`);
+      }
+    }
+  });
 });

@@ -122,7 +122,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   onOpenSettingsSection,
   profileVersion = 0,
 }) => {
-  const { isEn, bi } = useI18n();
+  const { lang, bi, tf } = useI18n();
   const [greetingSeed, setGreetingSeed] = useState<number>(() => Math.floor(Math.random() * 10000));
   const [sessionTitle, setSessionTitle] = useState('');
   const [threadItems, setThreadItems] = useState<ThreadItem[]>([]);
@@ -546,9 +546,10 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     return extractRunContextDiagnostics(
       activeItem.steps,
       activeItem.run.contextBudget,
-      wireByRun[activeItem.run.id] ?? []
+      wireByRun[activeItem.run.id] ?? [],
+      lang
     );
-  }, [activeItem, wireByRun]);
+  }, [activeItem, wireByRun, lang]);
 
   const latestPlan = useMemo(() => {
     for (let i = threadItems.length - 1; i >= 0; i--) {
@@ -734,7 +735,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
 
   const openForkModal = (run: RunRecord, stepIndex: number) => {
     setForkTarget({ run, stepIndex });
-    setForkNote(bi(`从第 ${stepIndex} 步分叉`, `Fork @ step ${stepIndex}`));
+    setForkNote(tf('从第 {step} 步分叉', 'Fork @ step {step}', { step: stepIndex }));
     setForkObservation('');
     setForkEnableRag(run.options.enableRag);
     setForkEnableMemory(run.options.enableMemory);
@@ -835,11 +836,11 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   const homeGreeting = useMemo(
     () =>
       pickTimeGreeting({
-        isEn,
+        lang,
         userName: settings?.userName,
         seed: greetingSeed,
       }),
-    [isEn, settings?.userName, greetingSeed]
+    [lang, settings?.userName, greetingSeed]
   );
 
   const isEmptyDraft = selectedSessionId === null || threadItems.length === 0;
@@ -1334,6 +1335,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                     wireExchanges: wireByRun[run.id],
                     ephemeralReplies: ephemeralRepliesByRun[run.id],
                     toolDisplayNames,
+                    lang,
                   });
                   const lastWaveId = [...timeline].reverse().find((b) => b.kind === 'trace_wave')?.id ?? null;
 
@@ -1348,7 +1350,10 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                           <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
                             <GitBranch className="w-3.5 h-3.5 shrink-0" />
                             <span className="truncate">
-                              {run.forkNote || bi(`分叉自第 ${run.forkedFromStep} 步`, `Fork @ step ${run.forkedFromStep}`)}
+                              {run.forkNote ||
+                                tf('分叉自第 {step} 步', 'Fork @ step {step}', {
+                                  step: run.forkedFromStep ?? 0,
+                                })}
                             </span>
                           </span>
                           <button
@@ -1379,7 +1384,9 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                               {bi('任务阶段清单', 'Execution Plan')}
                               {plan.replanCount > 0 && (
                                 <span className="text-[10.5px] font-normal px-1.5 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]">
-                                  {bi(`已动态调整 ${plan.replanCount} 次`, `Revised ${plan.replanCount}x`)}
+                                  {tf('已动态调整 {count} 次', 'Revised {count}x', {
+                                    count: plan.replanCount,
+                                  })}
                                 </span>
                               )}
                             </span>
@@ -1452,13 +1459,19 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                                   {isActiveLatestWave && block.hasRunningTool ? (
                                     <span className="inline-flex items-center gap-1.5 text-[var(--accent-primary)] font-medium">
                                       <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse-dot" />
-                                      {bi(`正在调用工具 · ${block.toolCount} 项`, `Running ${block.toolCount} tool(s)`)}
+                                      {tf('正在调用工具 · {count} 项', 'Running {count} tool(s)', {
+                                        count: block.toolCount,
+                                      })}
                                     </span>
                                   ) : (
                                     <span>
                                       {block.toolCount > 0
-                                        ? bi(`执行步骤 · ${block.toolCount} 个工具`, `Steps · ${block.toolCount} tool(s)`)
-                                        : bi(`执行步骤 · ${block.items.length} 项`, `Steps · ${block.items.length}`)}
+                                        ? tf('执行步骤 · {count} 个工具', 'Steps · {count} tool(s)', {
+                                            count: block.toolCount,
+                                          })
+                                        : tf('执行步骤 · {count} 项', 'Steps · {count}', {
+                                            count: block.items.length,
+                                          })}
                                       {block.totalLatencyMs > 0 ? ` · ${block.totalLatencyMs}ms` : ''}
                                     </span>
                                   )}
@@ -1786,7 +1799,12 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                             <div className="flex items-center gap-2">
                               <ShieldAlert className="w-4 h-4 text-[var(--accent-warn)]" />
                               <span className="font-semibold text-[14px]">
-                                {bi(`待确认操作：${toolDisplayNames[apr.toolName] || apr.toolName}`, `Approval Required: ${apr.toolName}`)}
+                                {tf('待确认操作：{tool}', 'Approval Required: {tool}', {
+                                  tool:
+                                    lang === 'zh-CN'
+                                      ? toolDisplayNames[apr.toolName] || apr.toolName
+                                      : apr.toolName,
+                                })}
                               </span>
                             </div>
                             <span className="text-[11.5px] px-2 py-0.5 rounded-full bg-[var(--accent-warn-soft)] text-[var(--accent-warn)] font-medium">
@@ -1954,7 +1972,10 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                         {bi('阶段计划', 'Task Plan')}
                         {latestPlan.replanCount > 0 && (
                           <span className="text-[10px] font-normal px-1.5 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]">
-                            {bi(`调整 ${latestPlan.replanCount}次`, `v${latestPlan.replanCount + 1}`)}
+                            {tf('调整 {count} 次', 'v{version}', {
+                              count: latestPlan.replanCount,
+                              version: latestPlan.replanCount + 1,
+                            })}
                           </span>
                         )}
                       </span>
@@ -2005,7 +2026,9 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
 
                 <div className="flex items-center justify-between">
                   <span className="text-[12px] text-[var(--ink-secondary)]">
-                    {bi(`持久化进度档案 (${sessionLedger.length})`, `Pinned Notes (${sessionLedger.length})`)}
+                    {tf('持久化进度档案 ({count})', 'Pinned Notes ({count})', {
+                      count: sessionLedger.length,
+                    })}
                   </span>
                   {selectedSessionId && (
                     <button
@@ -2196,18 +2219,21 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                           onClick={() => setTelemetrySub('context')}
                           className="font-mono-tech text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--accent-rag-soft)] text-[var(--accent-rag)] cursor-pointer"
                         >
-                          {bi(
-                            `已压缩 ${activeItem.run.contextBudget.compactedCount} 次`,
-                            `Compacted ${activeItem.run.contextBudget.compactedCount}x`
-                          )}
+                          {tf('已压缩 {count} 次', 'Compacted {count}x', {
+                            count: activeItem.run.contextBudget.compactedCount,
+                          })}
                         </button>
                       )}
                       {((activeItem.run.contextBudget.maskedObservations ?? 0) > 0 ||
                         (activeItem.run.contextBudget.offloadedArtifacts ?? 0) > 0) && (
                         <span className="font-mono-tech text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--accent-signal-soft)] text-[var(--accent-signal)]">
-                          {bi(
-                            `折叠 ${activeItem.run.contextBudget.maskedObservations ?? 0} · 归档 ${activeItem.run.contextBudget.offloadedArtifacts ?? 0}`,
-                            `Mask ${activeItem.run.contextBudget.maskedObservations ?? 0} · Offload ${activeItem.run.contextBudget.offloadedArtifacts ?? 0}`
+                          {tf(
+                            '折叠 {masked} · 归档 {offloaded}',
+                            'Mask {masked} · Offload {offloaded}',
+                            {
+                              masked: activeItem.run.contextBudget.maskedObservations ?? 0,
+                              offloaded: activeItem.run.contextBudget.offloadedArtifacts ?? 0,
+                            }
                           )}
                         </span>
                       )}
@@ -2252,7 +2278,11 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                         </span>
                         <span className="font-mono-tech text-[11px] text-[var(--ink-muted)]">
                           {activeContextDiag && activeContextDiag.compactionEntries.length > 0
-                            ? bi(`已压缩 ${activeItem.run.contextBudget.compactedCount || activeContextDiag.compactionEntries.length} 次`, `${activeContextDiag.compactionEntries.length}x`)
+                            ? tf('已压缩 {count} 次', 'Compacted {count}x', {
+                                count:
+                                  activeItem.run.contextBudget.compactedCount ||
+                                  activeContextDiag.compactionEntries.length,
+                              })
                             : bi('未触发压缩', 'Not compacted')}
                         </span>
                       </div>
@@ -2286,16 +2316,22 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                         </div>
                       ) : (
                         <div className="text-[11.5px] text-[var(--ink-secondary)] leading-relaxed">
-                          {bi(
-                            `当前窗口占用 ${activeItem.run.contextBudget.utilizationPct}%，尚未达到自动压缩阈值。`,
-                            `Window utilization is ${activeItem.run.contextBudget.utilizationPct}%; auto-compaction has not triggered.`
+                          {tf(
+                            '当前窗口占用 {pct}%，尚未达到自动压缩阈值。',
+                            'Window utilization is {pct}%; auto-compaction has not triggered.',
+                            { pct: activeItem.run.contextBudget.utilizationPct }
                           )}
                           {((activeItem.run.contextBudget.maskedObservations ?? 0) > 0 ||
                             (activeItem.run.contextBudget.offloadedArtifacts ?? 0) > 0) && (
                             <div className="mt-1 text-[11px] text-[var(--ink-muted)]">
-                              {bi(
-                                `已折叠 ${activeItem.run.contextBudget.maskedObservations ?? 0} 条旧工具输出、归档 ${activeItem.run.contextBudget.offloadedArtifacts ?? 0} 份大产物（节省约 ${activeItem.run.contextBudget.savedTokens ?? 0} tokens）。`,
-                                `Masked ${activeItem.run.contextBudget.maskedObservations ?? 0} older tool outputs and offloaded ${activeItem.run.contextBudget.offloadedArtifacts ?? 0} artifacts (~${activeItem.run.contextBudget.savedTokens ?? 0} tokens saved).`
+                              {tf(
+                                '已折叠 {masked} 条旧工具输出、归档 {offloaded} 份大产物（节省约 {saved} tokens）。',
+                                'Masked {masked} older tool outputs and offloaded {offloaded} artifacts (~{saved} tokens saved).',
+                                {
+                                  masked: activeItem.run.contextBudget.maskedObservations ?? 0,
+                                  offloaded: activeItem.run.contextBudget.offloadedArtifacts ?? 0,
+                                  saved: activeItem.run.contextBudget.savedTokens ?? 0,
+                                }
                               )}
                             </div>
                           )}
@@ -2481,7 +2517,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                       className="rounded-xl p-3 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between"
                     >
                       <span className="font-mono-tech text-[12px]">
-                        {bi(`检查点 #${cp.stepIndex}`, `Checkpoint #${cp.stepIndex}`)}
+                        {tf('检查点 #{step}', 'Checkpoint #{step}', { step: cp.stepIndex })}
                       </span>
                       <button
                         onClick={() => openForkModal(activeItem.run, cp.stepIndex)}
@@ -2558,7 +2594,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 font-semibold text-[15px]">
                 <GitBranch className="w-4 h-4 text-[var(--accent-signal)]" />
-                {bi(`从第 ${forkTarget.stepIndex} 步分叉`, `Fork @ Step ${forkTarget.stepIndex}`)}
+                {tf('从第 {step} 步分叉', 'Fork @ Step {step}', { step: forkTarget.stepIndex })}
               </div>
               <button onClick={() => setForkTarget(null)} className="text-[var(--ink-muted)] cursor-pointer">
                 <X className="w-4 h-4" />

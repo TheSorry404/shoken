@@ -62,7 +62,7 @@ export const WireInspectorModal: React.FC<WireInspectorModalProps> = ({
   focusRunId,
   onClose,
 }) => {
-  const { bi } = useI18n();
+  const { bi, tf } = useI18n();
   const [exchanges, setExchanges] = useState<LlmWireExchange[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedId, setSelectedId] = useState<string>('');
@@ -274,9 +274,19 @@ export const WireInspectorModal: React.FC<WireInspectorModalProps> = ({
                     <div className="inline-flex p-0.5 rounded-xl bg-[var(--bg-recessed)] text-[12px]">
                       {(
                         [
-                          { id: 'request', zh: `请求体 (${formatBytes(active.requestBody.length)})`, en: `Request (${formatBytes(active.requestBody.length)})` },
-                          { id: 'response', zh: `回复体 (${formatBytes(active.responseBody.length)})`, en: `Response (${formatBytes(active.responseBody.length)})` },
-                          { id: 'headers', zh: 'Headers', en: 'Headers' },
+                          {
+                            id: 'request' as const,
+                            label: tf('请求体 ({size})', 'Request ({size})', {
+                              size: formatBytes(active.requestBody.length),
+                            }),
+                          },
+                          {
+                            id: 'response' as const,
+                            label: tf('回复体 ({size})', 'Response ({size})', {
+                              size: formatBytes(active.responseBody.length),
+                            }),
+                          },
+                          { id: 'headers' as const, label: bi('请求头', 'Headers') },
                         ] as const
                       ).map((t) => (
                         <button
@@ -289,7 +299,7 @@ export const WireInspectorModal: React.FC<WireInspectorModalProps> = ({
                               : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                           }`}
                         >
-                          {bi(t.zh, t.en)}
+                          {t.label}
                         </button>
                       ))}
                     </div>
