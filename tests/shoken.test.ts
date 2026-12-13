@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createShokenApp, type ShokenApp } from '../src/core/context.js';
+import { buildRuntimeClockBlock, formatLocalIso } from '../src/core/harness/clock.js';
 import { scanUntrustedText } from '../src/core/policy/engine.js';
 
 describe('Shoken Agent Harness End-to-End', () => {
@@ -936,5 +937,43 @@ describe('Shoken Agent Harness End-to-End', () => {
     const byOrigSlug = await app.skills.searchSkills('systematic-debugging');
     assert.equal(byOrigSlug[0]?.skill.name, 'systematic-debugging');
     assert.ok((byOrigSlug[0]?.compositeScore ?? 0) >= 0.88);
+  });
+
+  it('injects current local/UTC time in dynamic turn context without busting KV-cache system prefix', async () => {
+    const fixed = new Date('2026-12-13T15:50:29.000Z');
+    const block = buildRuntimeClockBlock(fixed);
+    assert.match(block, /^<current_time>\nLocal: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}/);
+    assert.match(block, /Timezone: .+\(UTC[+-]\d{2}:\d{2}\)/);
+    assert.match(block, /UTC: 2026-12-13T15:50:29\.000Z/);
+    assert.match(formatLocalIso(fixed), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+
+    const ses = app.db.createSession(`ses_clk_${Date.now()}`, 'Clock Injection Test');
+    const r1 = await app.runtime.awaitRun(
+      app.runtime.startRun({
+        sessionId: ses.id,
+        prompt: 'What is today date?',
+        options: { enableRag: false, enableMemory: false, enableSkills: false, strictPolicy: true, maxSteps: 4 },
+      }).id
+    );
+    const cps1 = app.db.listCheckpoints(r1.id);
+    assert.ok(cps1.length > 0, 'Checkpoint should exist');
+    const cp1 = app.db.getCheckpoint(r1.id, cps1[cps1.length - 1]!.stepIndex);
+    assert.ok(cp1, 'Latest checkpoint payload should exist');
+    const msgs1 = JSON.parse(cp1.messagesJson) as Array<{ role: string; content: string }>;
+    assert.equal(msgs1[0]?.role, 'system');
+    assert.ok(!msgs1[0]?.content.includes('UTC: 20'), 'Static system prefix must stay timestamp-free for KV-cache stability');
+    const userMsg1 = msgs1.find((m) => m.role === 'user');
+    assert.ok(userMsg1?.content.includes('<current_time>'), 'User turn tail context must include <current_time>');
+    assert.ok(userMsg1?.content.includes('Timezone:'), 'Clock block must include timezone');
+
+    const r2 = await app.runtime.awaitRun(
+      app.runtime.startRun({
+        sessionId: ses.id,
+        prompt: 'Confirm again please.',
+        options: { enableRag: false, enableMemory: false, enableSkills: false, strictPolicy: true, maxSteps: 4 },
+      }).id
+    );
+    assert.equal(r2.contextBudget.prefixHash, r1.contextBudget.prefixHash, 'Clock injection must keep prefixHash 100% invariant across turns');
+    assert.equal(r2.contextBudget.prefixStable, true);
   });
 });

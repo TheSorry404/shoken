@@ -29,6 +29,7 @@ import { evaluateActionSafety, type PriorApprovedAction } from '../policy/safety
 import { estimateTokens, sha256 } from '../rag/chunker.js';
 import { createLlmProvider, type LlmMessage } from '../llm/provider.js';
 import type { ArtifactStore } from './artifacts.js';
+import { buildRuntimeClockBlock } from './clock.js';
 import type { ResearchLedgerManager } from './ledger.js';
 import type { TaskPlanner } from './planner.js';
 import type { FindingsProceedingsEngine } from './proceedings.js';
@@ -1026,6 +1027,7 @@ export class HarnessRuntime {
       `7. Before making edits, inspect the actual target text and apply scoped changes cleanly rather than spinning in verification loops.`,
       `8. For multi-step work or when hitting unexpected errors/blockers, call shoken__update_plan to maintain and dynamically revise your todo list (add, remove, reorder, or mark steps done/in_progress/blocked) as the task evolves.`,
       `9. Progressive Skill Disclosure: Use shoken__skill_search, shoken__load_skill, and shoken__read_skill_resource whenever the task or a mid-reasoning tool observation reveals a specialized workflow or matches a <skill_hint>.`,
+      `10. Temporal Awareness: Treat <current_time> in the turn context as the authoritative current local date, time, weekday, timezone, and UTC timestamp; never assume your training cutoff date is today.`,
       profileLines.length > 0 ? `\n## Operator Profile\n${profileLines.join('\n')}` : '',
       filesDirective ? `\n## Global Instruction Files\n${filesDirective}` : '',
       cfg.customSystemPrompt?.trim() ? `\n## Operator Custom Instructions\n${cfg.customSystemPrompt.trim()}` : '',
@@ -1284,7 +1286,10 @@ export class HarnessRuntime {
       }
 
       // Append dynamic per-turn anchors cleanly at the tail (Append, Don't Edit!)
+      // Runtime clock lives here (never in messages[0]) so KV-Cache prefix stays 100% stable across turns.
+      const runtimeClockBlock = buildRuntimeClockBlock();
       const dynamicTailBlocks = [
+        runtimeClockBlock,
         ledgerAnchor.text,
         planAnchorText,
         mainProgramText,
@@ -1521,7 +1526,13 @@ export class HarnessRuntime {
         const compactBudgetChars = Math.max(24000, Math.floor(cfg.maxContextTokens * 2.8));
         const compaction = this.memory.compactWorkingMessages(messages, compactBudgetChars);
         if (compaction.compacted) {
-          messages.splice(0, messages.length, ...compaction.messages);
+          const freshClock = buildRuntimeClockBlock();
+          const refreshedMessages = compaction.messages.map((m) =>
+            m.role === 'system' && m.content.startsWith('[COMPACTED WORKING MEMORY')
+              ? { ...m, content: `${freshClock}\n\n${m.content}` }
+              : m
+          );
+          messages.splice(0, messages.length, ...refreshedMessages);
           state.compactedCount += 1;
           state.lastCompactionSummary = compaction.summaryText;
           state.savedTokens += Math.round(compaction.removedChars / 3.8);

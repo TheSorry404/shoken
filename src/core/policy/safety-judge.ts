@@ -1,5 +1,6 @@
 import type { ProviderConfig, RiskTier } from '../types.js';
 import { createLlmProvider, type WireExchangeCapture } from '../llm/provider.js';
+import { formatLocalIso } from '../harness/clock.js';
 import { scanUntrustedText } from './engine.js';
 
 export interface SafetyJudgeResult {
@@ -131,6 +132,7 @@ export async function evaluateActionSafety(input: {
     const llm = createLlmProvider(input.cfg);
     const userPayload: Record<string, unknown> = {
       trustedHarnessContext: {
+        currentTime: formatLocalIso(),
         userPrompt: input.userPrompt.slice(0, 600),
         ...(input.recentObjective && input.recentObjective !== input.userPrompt
           ? { recentObjective: input.recentObjective.slice(0, 600) }

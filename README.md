@@ -56,7 +56,9 @@ CLI (`shoken web [--cloud | --tls-cert --tls-key] | run | eval | ingest | mcp`)
 │  6. Layered Safety & HITL    4-Tier Permissions + Trusted-Precedent  │
 │                              LLM Safety Judge + Epoch Loop Guard     │
 │  7. Time-Travel & Eval Gate  Checkpoints, Fork/Diff, Wire Inspector  │
-│                              & Hermetic 7-Case Eval Suite (`eval`)   │
+│                              & Hermetic 8-Case Eval Suite (`eval`)   │
+│  8. Agent Skills Engine      Progressive 3-Level SKILL.md Disclosure │
+│                              + Mid-Reasoning Hints + Multi-Dir Sync  │
 └──────────────────────────────────────────────────────────────────────┘
          │  Local HTTP/HTTPS + SSE (Strict CORS + W3C PNA + Fragment Token)
          ▼
@@ -79,12 +81,25 @@ CLI (`shoken web [--cloud | --tls-cert --tls-key] | run | eval | ingest | mcp`)
 5. **Developer Wire Inspector & CI Eval Bench**:
    - Inspect verbatim raw HTTP request/response bodies (including SSE streams, title generation, and safety judge verdicts) per turn.
    - Run `shoken eval --suite all --format markdown|junit` locally or in GitHub Actions.
+6. **Agent Skills Engine & 8-Language Localization**:
+   - Auto-discovers open `SKILL.md` directories across Shoken, Agents, Claude, Codex, Cursor, Antigravity, Gemini, Copilot, Windsurf, and Cline, with AI-translated display names, original-slug search, and 3-level progressive disclosure (`pre-turn` + `mid-reasoning` `<skill_hint>`).
+   - KV-cache-safe dynamic `<current_time>` injection (local ISO, weekday, timezone, UTC) keeps temporal awareness sharp without breaking prefix caching.
+   - Full UI localization across 8 languages (`zh-CN`, `zh-TW`, `en-US`, `ja-JP`, `ko-KR`, `fr-FR`, `de-DE`, `es-ES`) with browser-language auto-detection on first launch.
+
+## Roadmap & TODO
+
+- [ ] **Freeform Memory Ingestion & Auto-Atomization**: Allow users to enter freeform notes, rules, or background context directly; a background pipeline automatically segments, normalizes/escapes (with OWASP LLM01 sanitization), deduplicates, classifies tiers (`episodic` / `semantic` / `procedural`), and commits atomic entries into the Verifier-Gated Memory store.
+- [ ] **Explicit Multi-Skill Pinning (`/` & `@`) in Chat Composer**: Allow users in the Web Studio chat composer to manually select or `@`-mention one or more skills as pinned chips, forcing the harness to inject their full Level-2 instructions and require the model to answer/act following the selected skills.
+- [ ] **Richer Browser & Client Context for Diagnostics**: Provide structured, privacy-scoped browser/client environment signals to the agent (client timezone & locale, viewport/device profile, active theme & view state, recent UI console/network diagnostics, and optional browser page context) to improve troubleshooting and context-aware answers.
+- [ ] **Memory Conflict Resolution & Provenance Diff UI**: Surface contradicting or superseding memory entries with one-click merge, archive, or decay controls in the Memory Cortex view.
+- [ ] **Skill File Watcher & One-Click Git/Registry Import**: Watch registered local skill directories for live hot-reload without manual rescanning, and support importing verified `SKILL.md` bundles directly from Git repositories.
+- [ ] **Cross-Session Sub-Agent Workspace Isolation**: Support spawning scoped parallel worker runs with isolated workspace overlays and auditable diff review before landing changes.
 
 ## Verification & Testing
 
 ```bash
 npm run typecheck   # Strict TypeScript check across backend + frontend
-npm test            # 20 end-to-end integration tests (MCP, Hybrid RAG, Memory Gate, HITL, Safety Judge, PNA/CORS, Forking, Eval 7/7)
+npm test            # 23 end-to-end integration tests (MCP, Hybrid RAG, Memory Gate, HITL, Safety Judge, Skills, Clock, PNA/CORS, Forking, Eval 8/8)
 ```
 
 ## Tech Stack

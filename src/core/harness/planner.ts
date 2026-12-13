@@ -8,6 +8,7 @@ import type {
 } from '../types.js';
 import type { ShokenDatabase } from '../storage/db.js';
 import { createLlmProvider } from '../llm/provider.js';
+import { buildRuntimeClockBlock } from './clock.js';
 
 function tryExtractJsonArray(raw: string): Array<Record<string, unknown>> | null {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(raw);
@@ -61,6 +62,7 @@ export class TaskPlanner {
             {
               role: 'user',
               content: [
+                buildRuntimeClockBlock(),
                 `Objective: ${input.objective}`,
                 input.ledgerContext ? `\nKnown Research Ledger:\n${input.ledgerContext.slice(0, 1200)}` : '',
                 input.ragHint ? `\nRelevant Knowledge Hint:\n${input.ragHint.slice(0, 600)}` : '',

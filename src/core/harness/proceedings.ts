@@ -12,6 +12,7 @@ import type {
 import type { ShokenDatabase } from '../storage/db.js';
 import type { ResearchLedgerManager } from './ledger.js';
 import { createLlmProvider } from '../llm/provider.js';
+import { buildRuntimeClockBlock } from './clock.js';
 import { estimateTokens } from '../rag/chunker.js';
 
 export interface CfpTrack {
@@ -373,7 +374,7 @@ export class FindingsProceedingsEngine {
             },
             {
               role: 'user',
-              content: `Objective: ${objective}\n${ledgerContext ? `Existing Ledger:\n${ledgerContext.slice(0, 800)}` : ''}`,
+              content: `${buildRuntimeClockBlock()}\n\nObjective: ${objective}\n${ledgerContext ? `Existing Ledger:\n${ledgerContext.slice(0, 800)}` : ''}`,
             },
           ],
           tools: [],
@@ -461,6 +462,7 @@ export class FindingsProceedingsEngine {
             {
               role: 'user',
               content: [
+                buildRuntimeClockBlock(),
                 `Main Objective: ${input.objective}`,
                 `Assigned Track: [${input.track.id}] ${input.track.title} (kind=${input.track.kind})`,
                 `Acceptance Criteria: ${input.track.acceptanceCriteria}`,
@@ -668,7 +670,7 @@ export class FindingsProceedingsEngine {
                 },
                 {
                   role: 'user',
-                  content: `Main Objective: ${objective}\n\nBlind Submission:\n${blindPayload}`,
+                  content: `${buildRuntimeClockBlock()}\n\nMain Objective: ${objective}\n\nBlind Submission:\n${blindPayload}`,
                 },
               ],
               tools: [],
