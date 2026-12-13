@@ -6,7 +6,7 @@
   "homepage": "https://shoken.app",
   "repository": {
     "type": "git",
-    "url": "https://github.com/TheSorry404/shoken.git"
+    "url": "git+https://github.com/TheSorry404/shoken.git"
   },
   "bugs": {
     "url": "https://github.com/TheSorry404/shoken/issues"
