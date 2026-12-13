@@ -1376,13 +1376,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                     <div>
                       <div className="flex justify-between text-[13px] mb-1.5">
                         <span className="font-medium">{bi('记忆准入阈值', 'Memory Threshold')}</span>
-                        <span className="font-mono-tech text-[var(--accent-ok)]">{settings.memoryGateThreshold}</span>
+                        <span className="font-mono-tech text-[var(--accent-ok)]">
+                          {Math.round(settings.memoryGateThreshold * 100)}%
+                        </span>
                       </div>
                       <input
                         type="range"
                         min={0.35}
                         max={0.85}
-                        step={0.02}
+                        step={0.01}
                         value={settings.memoryGateThreshold}
                         onChange={(e) => setSettings({ ...settings, memoryGateThreshold: Number(e.target.value) })}
                         className="w-full mt-2"
@@ -1572,34 +1574,27 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
                 <div className="surface-card rounded-2xl p-6 space-y-5">
                   <div>
-                    <label className="block text-[13px] font-medium mb-2">{bi('界面语言', 'Interface Language')}</label>
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                      {SUPPORTED_LANGUAGES.map((opt) => {
-                        const selected = settings.uiLanguage === opt.code;
-                        return (
-                          <button
-                            key={opt.code}
-                            type="button"
-                            onClick={() =>
-                              persistSettings(
-                                { uiLanguage: opt.code },
-                                translateFormat(opt.code, '已切换为 {lang}', 'Switched to {lang}', {
-                                  lang: opt.nativeName,
-                                })
-                              )
-                            }
-                            className={`px-3 py-2.5 rounded-xl border text-[13px] font-medium transition btn-press cursor-pointer flex items-center justify-between gap-2 ${
-                              selected
-                                ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
-                                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)]'
-                            }`}
-                          >
-                            <span className="truncate">{opt.nativeName}</span>
-                            {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                          </button>
+                    <label className="block text-[13px] font-medium mb-1.5">{bi('界面语言', 'Interface Language')}</label>
+                    <select
+                      value={settings.uiLanguage}
+                      onChange={(e) => {
+                        const code = e.target.value as UiLanguage;
+                        const opt = SUPPORTED_LANGUAGES.find((l) => l.code === code);
+                        void persistSettings(
+                          { uiLanguage: code },
+                          translateFormat(code, '已切换为 {lang}', 'Switched to {lang}', {
+                            lang: opt?.nativeName ?? code,
+                          })
                         );
-                      })}
-                    </div>
+                      }}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] text-[13.5px] cursor-pointer"
+                    >
+                      {SUPPORTED_LANGUAGES.map((opt) => (
+                        <option key={opt.code} value={opt.code}>
+                          {opt.nativeName}
+                        </option>
+                      ))}
+                    </select>
                   </div>
 
                   <div className="pt-4 hairline-t">

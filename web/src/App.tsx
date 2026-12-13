@@ -201,11 +201,16 @@ export const App: React.FC = () => {
     api
       .getSettings()
       .then((res) => {
-        if (isSupportedLanguage(res.settings.uiLanguage)) {
-          setUiLanguage(res.settings.uiLanguage);
-        }
+        const hasStoredLang = Boolean(
+          localStorage.getItem('shoken-lang') || localStorage.getItem('stratum-lang')
+        );
         if (res.settings.onboardingCompleted === false) {
+          if (!hasStoredLang) {
+            setUiLanguage(detectBrowserLanguage());
+          }
           setOnboardingData({ settings: res.settings, profiles: res.profiles });
+        } else if (isSupportedLanguage(res.settings.uiLanguage)) {
+          setUiLanguage(res.settings.uiLanguage);
         }
       })
       .catch(() => null);
@@ -757,7 +762,7 @@ export const App: React.FC = () => {
             <div className="p-2 hairline-t space-y-0.5">
               {(
                 [
-                  { id: 'mcp', zh: '工具与权限', en: 'Tools', icon: Plug },
+                  { id: 'mcp', zh: '工具、技能和权限', en: 'Tools, Skills & Policy', icon: Plug },
                   { id: 'settings', zh: '设置', en: 'Settings', icon: Settings },
                 ] as const
               ).map((item) => {

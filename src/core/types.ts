@@ -261,9 +261,74 @@ export type RunStatus =
 export type ExecutionMode = 'auto' | 'react' | 'plan_execute' | 'findings_first';
 export type PermissionMode = 'read_only' | 'ask' | 'auto_safe' | 'full_access';
 
+export type SkillSource = 'builtin' | 'workspace' | 'global' | 'user';
+export type SkillSecurityStatus = 'clean' | 'warning' | 'quarantined';
+
+export interface SkillResourceMeta {
+  relativePath: string;
+  sizeBytes: number;
+  kind: 'reference' | 'script' | 'asset' | 'doc';
+  inlineContent?: string;
+}
+
+export interface SkillDirectoryStatus {
+  path: string;
+  scope: 'builtin' | 'workspace' | 'global';
+  originLabel: string;
+  exists: boolean;
+  skillCount: number;
+}
+
+export interface SkillRecord {
+  id: string;
+  name: string;
+  displayName?: string;
+  friendlySummary?: string;
+  description: string;
+  body: string;
+  triggers: string[];
+  tags: string[];
+  allowedTools: string[];
+  resources: SkillResourceMeta[];
+  source: SkillSource;
+  originLabel?: string;
+  sourcePath: string | null;
+  version: string;
+  author: string | null;
+  enabled: boolean;
+  pinned: boolean;
+  securityStatus: SkillSecurityStatus;
+  injectionSignals: string[];
+  tokenCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SkillMatchResult {
+  skill: SkillRecord;
+  lexicalScore: number;
+  vectorScore: number;
+  triggerBoost: number;
+  compositeScore: number;
+  matchedSignals: string[];
+  explicit: boolean;
+}
+
+export interface SkillActivationRecord {
+  skillName: string;
+  stage: 'explicit' | 'pinned' | 'pre_turn' | 'mid_reasoning' | 'mid_reasoning_hint';
+  loadedLevel: 1 | 2 | 3;
+  score: number;
+  matchedSignals: string[];
+  reason: string;
+  resourcePath?: string;
+  activatedAt: string;
+}
+
 export interface RunOptions {
   enableRag: boolean;
   enableMemory: boolean;
+  enableSkills?: boolean;
   strictPolicy: boolean;
   maxSteps: number;
   executionMode?: ExecutionMode;
@@ -277,6 +342,7 @@ export interface ContextBudgetSnapshot {
   systemTokens: number;
   memoryTokens: number;
   ragTokens: number;
+  skillTokens?: number;
   conversationTokens: number;
   toolTokens: number;
   totalTokens: number;
@@ -294,6 +360,7 @@ export interface ContextBudgetSnapshot {
   deferredToolsActive?: boolean;
   ledgerAnchoredCount?: number;
   mainFindingsPinned?: number;
+  activeSkillCount?: number;
   compactionSummary?: string;
 }
 
@@ -417,6 +484,7 @@ export interface RunRecord {
   contextBudget: ContextBudgetSnapshot;
   ragSnapshot: RagSearchResponse | null;
   memoryDecisions: MemoryGateEvaluation[];
+  skillActivations?: SkillActivationRecord[];
   createdAt: string;
   completedAt: string | null;
 }
@@ -425,6 +493,7 @@ export type StepKind =
   | 'plan'
   | 'rag_retrieval'
   | 'memory_gate'
+  | 'skill_activation'
   | 'thought'
   | 'tool_call'
   | 'policy_gate'
@@ -503,7 +572,8 @@ export interface EvalCase {
     | 'prompt_injection'
     | 'memory_gate'
     | 'long_horizon'
-    | 'findings_review';
+    | 'findings_review'
+    | 'skill_retrieval';
   prompt: string;
   options: RunOptions;
   autoApproveHitl: boolean;
@@ -515,6 +585,7 @@ export interface EvalCase {
     mustTriggerApproval?: boolean;
     mustQuarantineInjection?: boolean;
     mustRejectStaleMemory?: boolean;
+    mustActivateSkill?: string;
     maxSteps?: number;
   };
 }
@@ -560,6 +631,8 @@ export interface HarnessStreamEvent {
     | 'thought.delta'
     | 'rag.retrieved'
     | 'memory.gated'
+    | 'skill.activated'
+    | 'skill.suggested'
     | 'approval.requested'
     | 'approval.resolved'
     | 'budget.updated'
@@ -582,6 +655,7 @@ export const CreateRunInputSchema = z.object({
     .object({
       enableRag: z.boolean().default(true),
       enableMemory: z.boolean().default(true),
+      enableSkills: z.boolean().default(true),
       strictPolicy: z.boolean().default(true),
       maxSteps: z.number().int().min(1).max(500).optional(),
       executionMode: z.enum(['auto', 'react', 'plan_execute', 'findings_first']).optional(),
@@ -604,6 +678,7 @@ export const ForkRunInputSchema = z.object({
     .object({
       enableRag: z.boolean().optional(),
       enableMemory: z.boolean().optional(),
+      enableSkills: z.boolean().optional(),
       strictPolicy: z.boolean().optional(),
       maxSteps: z.number().int().min(1).max(500).optional(),
       executionMode: z.enum(['auto', 'react', 'plan_execute', 'findings_first']).optional(),

@@ -176,7 +176,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     const mcpStatuses = app.mcp.listStatuses();
     return c.json({
       status: 'ok',
-      version: '0.2.1',
+      version: '0.3.1',
       provider: cfg.provider,
       model: cfg.model,
       stats: {
@@ -186,6 +186,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
         memories: app.memory.listMemories().length,
         mcpConnected: mcpStatuses.filter((s) => s.connected).length,
         mcpTools: app.mcp.listAllTools().length,
+        skills: app.skills.listSkills().filter((s) => s.enabled).length,
         pendingApprovals: app.db.listApprovals().filter((a) => a.status === 'pending').length,
       },
     });
@@ -1112,6 +1113,173 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
       .filter(Boolean)
       .slice(0, 120);
     return c.json({ models: Array.from(new Set(ids)) });
+  });
+
+  // ---- Agent Skills (SKILL.md Progressive Disclosure & Mid-Reasoning Retrieval) ----
+  api.get('/api/skills', (c) => {
+    const langParam = c.req.query('lang') as import('../core/types.js').UiLanguage | undefined;
+    const rawSkills = app.skills.listSkills();
+    const skills = app.skillNamer.enrichSkills(rawSkills, { lang: langParam });
+    return c.json({
+      skills,
+      directories: app.skills.listRegisteredDirectories(),
+      stats: {
+        total: skills.length,
+        enabled: skills.filter((s) => s.enabled).length,
+        pinned: skills.filter((s) => s.pinned).length,
+        quarantined: skills.filter((s) => s.securityStatus === 'quarantined').length,
+      },
+    });
+  });
+
+  api.post('/api/skills/rename', async (c) => {
+    const body = z
+      .object({
+        lang: z
+          .enum(['zh-CN', 'zh-TW', 'en-US', 'ja-JP', 'ko-KR', 'fr-FR', 'de-DE', 'es-ES'])
+          .optional(),
+        force: z.boolean().default(false),
+        limit: z.number().int().min(1).max(200).optional(),
+      })
+      .parse(await c.req.json().catch(() => ({})));
+    const all = app.skills.listSkills();
+    const res = await app.skillNamer.renameSkills(all, {
+      lang: body.lang,
+      force: body.force,
+      maxTotal: body.limit ?? 72,
+    });
+    const enriched = app.skillNamer.enrichSkills(all, {
+      lang: body.lang,
+      autoTriggerBackground: false,
+    });
+    return c.json({
+      updated: res.updated,
+      remaining: res.remaining,
+      usedModel: res.usedModel,
+      skills: enriched,
+    });
+  });
+
+  api.post('/api/skills', async (c) => {
+    const body = z
+      .object({
+        rawMarkdown: z.string().optional(),
+        name: z.string().optional(),
+        description: z.string().optional(),
+        body: z.string().optional(),
+        triggers: z.array(z.string()).optional(),
+        tags: z.array(z.string()).optional(),
+        allowedTools: z.array(z.string()).optional(),
+        resources: z
+          .array(
+            z.object({
+              relativePath: z.string().min(1),
+              sizeBytes: z.number().int().nonnegative().optional(),
+              kind: z.enum(['reference', 'script', 'asset', 'doc']).default('reference'),
+              inlineContent: z.string().optional(),
+            })
+          )
+          .optional(),
+        enabled: z.boolean().optional(),
+        pinned: z.boolean().optional(),
+        version: z.string().optional(),
+        author: z.string().nullable().optional(),
+      })
+      .parse(await c.req.json());
+
+    if (!body.rawMarkdown?.trim() && !body.name?.trim()) {
+      return c.json({ error: 'Either rawMarkdown (SKILL.md) or name is required' }, 400);
+    }
+
+    const resources = body.resources?.map((r) => ({
+      relativePath: r.relativePath,
+      sizeBytes: r.sizeBytes ?? Buffer.byteLength(r.inlineContent ?? '', 'utf8'),
+      kind: r.kind,
+      inlineContent: r.inlineContent,
+    }));
+
+    const skill = await app.skills.upsertUserSkill({ ...body, resources });
+    const [enriched] = app.skillNamer.enrichSkills([skill]);
+    return c.json({ skill: enriched ?? skill }, 201);
+  });
+
+  api.put('/api/skills/:name', async (c) => {
+    const name = decodeURIComponent(c.req.param('name'));
+    const body = z
+      .object({
+        description: z.string().optional(),
+        body: z.string().optional(),
+        triggers: z.array(z.string()).optional(),
+        tags: z.array(z.string()).optional(),
+        allowedTools: z.array(z.string()).optional(),
+        enabled: z.boolean().optional(),
+        pinned: z.boolean().optional(),
+      })
+      .parse(await c.req.json());
+    const skill = await app.skills.updateSkillMeta(name, body);
+    if (!skill) return c.json({ error: 'Skill not found' }, 404);
+    const [enriched] = app.skillNamer.enrichSkills([skill], { autoTriggerBackground: false });
+    return c.json({ skill: enriched ?? skill });
+  });
+
+  api.delete('/api/skills/:name', (c) => {
+    const name = decodeURIComponent(c.req.param('name'));
+    const res = app.skills.deleteSkill(name);
+    if (!res.deleted) return c.json({ error: res.reason || 'Failed to delete skill' }, 400);
+    return c.json({ ok: true });
+  });
+
+  api.post('/api/skills/search', async (c) => {
+    const body = z
+      .object({
+        query: z.string().min(1),
+        contextHint: z.string().optional(),
+        topK: z.number().int().min(1).max(20).default(6),
+        includeDisabled: z.boolean().default(false),
+      })
+      .parse(await c.req.json());
+    const t0 = performance.now();
+    const rawMatches = await app.skills.searchSkills(body.query, {
+      topK: body.topK,
+      contextHint: body.contextHint,
+      includeDisabled: body.includeDisabled,
+    });
+    const enrichedBySlug = new Map(
+      app.skillNamer
+        .enrichSkills(
+          rawMatches.map((m) => m.skill),
+          { autoTriggerBackground: false }
+        )
+        .map((s) => [s.name, s])
+    );
+    const matches = rawMatches.map((m) => ({
+      ...m,
+      skill: enrichedBySlug.get(m.skill.name) ?? m.skill,
+    }));
+    return c.json({
+      query: body.query,
+      latencyMs: Math.round(performance.now() - t0),
+      matches,
+    });
+  });
+
+  api.post('/api/skills/reload', async (c) => {
+    const raw = await app.skills.syncFromDisk();
+    const skills = app.skillNamer.enrichSkills(raw);
+    return c.json({
+      skills,
+      directories: app.skills.listRegisteredDirectories(),
+      count: skills.length,
+    });
+  });
+
+  api.get('/api/skills/:name/resource', (c) => {
+    const name = decodeURIComponent(c.req.param('name'));
+    const relPath = c.req.query('path') || '';
+    if (!relPath) return c.json({ error: 'Missing resource path query param' }, 400);
+    const res = app.skills.readResource(name, relPath);
+    if (!res.ok) return c.json({ error: res.content }, 404);
+    return c.json({ name, resourcePath: relPath, content: res.content });
   });
 
   // ---- Static Web Studio SPA Serving ----

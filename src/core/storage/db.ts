@@ -17,6 +17,7 @@ import type {
   ResearchLedgerEntry,
   RunRecord,
   SessionRecord,
+  SkillRecord,
   TaskPlanSnapshot,
   TrajectoryStep,
 } from '../types.js';
@@ -289,12 +290,48 @@ export class ShokenDatabase {
 
       CREATE INDEX IF NOT EXISTS idx_wire_session ON llm_exchanges(session_id, created_at ASC);
       CREATE INDEX IF NOT EXISTS idx_wire_run ON llm_exchanges(run_id, turn_index ASC);
+
+      CREATE TABLE IF NOT EXISTS skills (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        description TEXT NOT NULL,
+        body TEXT NOT NULL,
+        triggers_json TEXT NOT NULL DEFAULT '[]',
+        tags_json TEXT NOT NULL DEFAULT '[]',
+        allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+        resources_json TEXT NOT NULL DEFAULT '[]',
+        source TEXT NOT NULL DEFAULT 'user',
+        source_path TEXT,
+        version TEXT NOT NULL DEFAULT '1.0.0',
+        author TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        pinned INTEGER NOT NULL DEFAULT 0,
+        security_status TEXT NOT NULL DEFAULT 'clean',
+        injection_signals_json TEXT NOT NULL DEFAULT '[]',
+        token_count INTEGER NOT NULL DEFAULT 0,
+        embedding_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_skills_enabled ON skills(enabled, pinned DESC, name ASC);
     `);
 
     // Additive column migrations for existing databases
     const sessionCols = this.db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>;
     if (!sessionCols.some((c) => c.name === 'archived')) {
       this.db.exec('ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;');
+    }
+    const runCols = this.db.prepare('PRAGMA table_info(runs)').all() as Array<{ name: string }>;
+    if (!runCols.some((c) => c.name === 'skill_activations_json')) {
+      this.db.exec("ALTER TABLE runs ADD COLUMN skill_activations_json TEXT NOT NULL DEFAULT '[]';");
+    }
+    const skillCols = this.db.prepare('PRAGMA table_info(skills)').all() as Array<{ name: string }>;
+    if (!skillCols.some((c) => c.name === 'origin_label')) {
+      this.db.exec("ALTER TABLE skills ADD COLUMN origin_label TEXT NOT NULL DEFAULT '';");
+    }
+    if (!skillCols.some((c) => c.name === 'content_hash')) {
+      this.db.exec("ALTER TABLE skills ADD COLUMN content_hash TEXT NOT NULL DEFAULT '';");
     }
   }
 
@@ -493,8 +530,8 @@ export class ShokenDatabase {
           id, session_id, parent_run_id, forked_from_step, fork_note,
           prompt, provider, model, status, options_json, final_output, error,
           total_tokens, latency_ms, step_count, context_budget_json,
-          rag_snapshot_json, memory_decisions_json, created_at, completed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          rag_snapshot_json, memory_decisions_json, skill_activations_json, created_at, completed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           status = excluded.status,
           final_output = excluded.final_output,
@@ -505,6 +542,7 @@ export class ShokenDatabase {
           context_budget_json = excluded.context_budget_json,
           rag_snapshot_json = excluded.rag_snapshot_json,
           memory_decisions_json = excluded.memory_decisions_json,
+          skill_activations_json = excluded.skill_activations_json,
           completed_at = excluded.completed_at`
       )
       .run(
@@ -526,6 +564,7 @@ export class ShokenDatabase {
         JSON.stringify(run.contextBudget),
         run.ragSnapshot ? JSON.stringify(run.ragSnapshot) : null,
         JSON.stringify(run.memoryDecisions),
+        JSON.stringify(run.skillActivations ?? []),
         run.createdAt,
         run.completedAt
       );
@@ -552,6 +591,7 @@ export class ShokenDatabase {
       contextBudget: JSON.parse(String(row.context_budget_json)),
       ragSnapshot: row.rag_snapshot_json ? JSON.parse(String(row.rag_snapshot_json)) : null,
       memoryDecisions: JSON.parse(String(row.memory_decisions_json || '[]')),
+      skillActivations: JSON.parse(String(row.skill_activations_json || '[]')),
       createdAt: String(row.created_at),
       completedAt: row.completed_at ? String(row.completed_at) : null,
     };
@@ -1329,5 +1369,126 @@ export class ShokenDatabase {
       .prepare('SELECT * FROM llm_exchanges WHERE session_id = ? ORDER BY created_at ASC, turn_index ASC')
       .all(sessionId) as Array<Record<string, unknown>>;
     return rows.map((r) => this.mapWireRow(r));
+  }
+
+  // ---- Agent Skills (SKILL.md Progressive Disclosure Registry) ----
+  private mapSkillRow(r: Record<string, unknown>): SkillRecord {
+    return {
+      id: String(r.id),
+      name: String(r.name),
+      description: String(r.description),
+      body: String(r.body),
+      triggers: JSON.parse(String(r.triggers_json || '[]')),
+      tags: JSON.parse(String(r.tags_json || '[]')),
+      allowedTools: JSON.parse(String(r.allowed_tools_json || '[]')),
+      resources: JSON.parse(String(r.resources_json || '[]')),
+      source: String(r.source) as SkillRecord['source'],
+      originLabel: r.origin_label ? String(r.origin_label) : undefined,
+      sourcePath: r.source_path ? String(r.source_path) : null,
+      version: String(r.version || '1.0.0'),
+      author: r.author ? String(r.author) : null,
+      enabled: Number(r.enabled) === 1,
+      pinned: Number(r.pinned) === 1,
+      securityStatus: String(r.security_status || 'clean') as SkillRecord['securityStatus'],
+      injectionSignals: JSON.parse(String(r.injection_signals_json || '[]')),
+      tokenCount: Number(r.token_count || 0),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    };
+  }
+
+  getSkillContentHashes(): Map<string, { contentHash: string; originLabel: string }> {
+    const rows = this.db
+      .prepare('SELECT name, content_hash, origin_label FROM skills')
+      .all() as Array<{ name: string; content_hash: string; origin_label: string }>;
+    const map = new Map<string, { contentHash: string; originLabel: string }>();
+    for (const r of rows) {
+      map.set(r.name, { contentHash: r.content_hash || '', originLabel: r.origin_label || '' });
+    }
+    return map;
+  }
+
+  saveSkill(skill: SkillRecord, embedding: number[], contentHash = ''): void {
+    this.db
+      .prepare(
+        `INSERT INTO skills (
+          id, name, description, body, triggers_json, tags_json, allowed_tools_json,
+          resources_json, source, origin_label, source_path, version, author, enabled, pinned,
+          security_status, injection_signals_json, token_count, embedding_json, content_hash, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(name) DO UPDATE SET
+          description = excluded.description,
+          body = excluded.body,
+          triggers_json = excluded.triggers_json,
+          tags_json = excluded.tags_json,
+          allowed_tools_json = excluded.allowed_tools_json,
+          resources_json = excluded.resources_json,
+          source = excluded.source,
+          origin_label = excluded.origin_label,
+          source_path = excluded.source_path,
+          version = excluded.version,
+          author = excluded.author,
+          enabled = excluded.enabled,
+          pinned = excluded.pinned,
+          security_status = excluded.security_status,
+          injection_signals_json = excluded.injection_signals_json,
+          token_count = excluded.token_count,
+          embedding_json = excluded.embedding_json,
+          content_hash = excluded.content_hash,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        skill.id,
+        skill.name,
+        skill.description,
+        skill.body,
+        JSON.stringify(skill.triggers),
+        JSON.stringify(skill.tags),
+        JSON.stringify(skill.allowedTools),
+        JSON.stringify(skill.resources),
+        skill.source,
+        skill.originLabel ?? '',
+        skill.sourcePath,
+        skill.version,
+        skill.author,
+        skill.enabled ? 1 : 0,
+        skill.pinned ? 1 : 0,
+        skill.securityStatus,
+        JSON.stringify(skill.injectionSignals),
+        skill.tokenCount,
+        JSON.stringify(embedding),
+        contentHash,
+        skill.createdAt,
+        skill.updatedAt
+      );
+  }
+
+  listSkills(): SkillRecord[] {
+    const rows = this.db
+      .prepare('SELECT * FROM skills ORDER BY pinned DESC, source ASC, name ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => this.mapSkillRow(r));
+  }
+
+  listSkillsWithEmbeddings(): Array<{ skill: SkillRecord; embedding: number[] }> {
+    const rows = this.db
+      .prepare('SELECT * FROM skills ORDER BY pinned DESC, name ASC')
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      skill: this.mapSkillRow(r),
+      embedding: JSON.parse(String(r.embedding_json || '[]')) as number[],
+    }));
+  }
+
+  getSkillByName(name: string): SkillRecord | null {
+    const row = this.db.prepare('SELECT * FROM skills WHERE name = ?').get(name) as
+      | Record<string, unknown>
+      | undefined;
+    return row ? this.mapSkillRow(row) : null;
+  }
+
+  deleteSkill(name: string): boolean {
+    const res = this.db.prepare('DELETE FROM skills WHERE name = ?').run(name);
+    return Number(res.changes) > 0;
   }
 }

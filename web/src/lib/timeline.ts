@@ -91,6 +91,9 @@ export interface RunContextDiagnostics {
 
 const NATIVE_TOOL_PAIRS: Record<string, [string, string]> = {
   shoken__tool_search: ['检索按需工具', 'Search Deferred Tools'],
+  shoken__skill_search: ['检索适配技能', 'Search Skills'],
+  shoken__load_skill: ['加载技能指令', 'Load Skill'],
+  shoken__read_skill_resource: ['读取技能参考资料', 'Read Skill Resource'],
   shoken__read_artifact: ['读取归档片段', 'Read Artifact Chunk'],
   shoken__search_artifact: ['检索归档内容', 'Search Artifact'],
   shoken__update_plan: ['更新任务清单', 'Update Task Plan'],
@@ -350,7 +353,7 @@ export function extractRunContextDiagnostics(
           }
           // Strip injected XML anchor blocks to show the clean user prompt text
           const cleanPrompt = m.text
-            .replace(/<(?:verified_memory|retrieved_knowledge|research_ledger|execution_plan|proceedings_main_program|negative_findings_warning|composition_rule)>[\s\S]*?<\/(?:verified_memory|retrieved_knowledge|research_ledger|execution_plan|proceedings_main_program|negative_findings_warning|composition_rule)>/gi, '')
+            .replace(/<(?:verified_memory|retrieved_knowledge|research_ledger|execution_plan|proceedings_main_program|negative_findings_warning|composition_rule|available_skills|active_skill|skill_hint)[^>]*>[\s\S]*?<\/(?:verified_memory|retrieved_knowledge|research_ledger|execution_plan|proceedings_main_program|negative_findings_warning|composition_rule|available_skills|active_skill|skill_hint)>/gi, '')
             .trim();
           if (cleanPrompt) {
             userPrompts.push(cleanPrompt.slice(0, 160));

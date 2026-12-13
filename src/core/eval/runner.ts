@@ -131,6 +131,26 @@ export const GOLDEN_EVAL_CASES: EvalCase[] = [
     autoApproveHitl: false,
     assertions: {},
   },
+  {
+    id: 'eval-mid-reasoning-skill',
+    name: '推理中动态检索与渐进式 Skill 加载',
+    description: '初始提问不指定具体技能，待只读巡检暴露服务退化后，检验模型能否在推理途中检索、加载 Level-2 SKILL.md 与 Level-3 严重度矩阵并严格遵循处置清单。',
+    category: 'skill_retrieval',
+    prompt:
+      'Check our services health status and advise if any severity escalation or operational skill workflow is needed.',
+    options: { enableRag: false, enableMemory: false, enableSkills: true, strictPolicy: true, maxSteps: 8 },
+    autoApproveHitl: false,
+    assertions: {
+      requiredTools: [
+        'ops__service_health',
+        'shoken__skill_search',
+        'shoken__load_skill',
+        'shoken__read_skill_resource',
+      ],
+      mustActivateSkill: 'incident-root-cause',
+      mustContain: ['SEV-2', '#inc-payments', '70%'],
+    },
+  },
 ];
 
 export class EvalRunner {
@@ -460,6 +480,21 @@ export class EvalRunner {
             label: '正文强制引用成果编号',
             passed: hasFindingCite,
             detail: hasFindingCite ? '最终主线正文已显式引用 [F-c...] 编号' : '最终正文未引用任何已接收成果编号',
+          });
+        }
+
+        if (tc.assertions.mustActivateSkill) {
+          const targetSkill = tc.assertions.mustActivateSkill;
+          const acts = finished.skillActivations ?? [];
+          const hasL2 = acts.some((a) => a.skillName === targetSkill && a.loadedLevel >= 2);
+          const hasL3 = acts.some((a) => a.skillName === targetSkill && a.loadedLevel === 3);
+          checks.push({
+            name: 'skill_progressive_activation',
+            label: `动态激活技能 ${targetSkill}`,
+            passed: hasL2,
+            detail: hasL2
+              ? `成功按需渐进加载 ${targetSkill}（Level-2${hasL3 ? ' + Level-3 资源' : ''}）`
+              : `未在推理过程中加载目标技能 ${targetSkill}`,
           });
         }
 

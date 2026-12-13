@@ -431,7 +431,7 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
                     <span className="text-[14px] font-medium truncate">{r.documentTitle}</span>
                   </div>
                   <span className="font-mono-tech text-[11.5px] text-[var(--ink-muted)] shrink-0">
-                    RRF {r.rrfScore} · {bi('重排', 'Rerank')} {r.rerankScore}
+                    {bi('相关度', 'Match')} {Math.min(100, Math.round(r.rerankScore * 100))}%
                   </span>
                 </div>
 

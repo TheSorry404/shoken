@@ -11,6 +11,8 @@ import { MemoryManager } from './memory/manager.js';
 import { PolicyEngine } from './policy/engine.js';
 import { McpHub } from './mcp/client.js';
 import { ToolAutoNamer } from './mcp/tool-namer.js';
+import { SkillManager } from './skills/manager.js';
+import { SkillAutoNamer } from './skills/skill-namer.js';
 import { ArtifactStore } from './harness/artifacts.js';
 import { ResearchLedgerManager } from './harness/ledger.js';
 import { TaskPlanner } from './harness/planner.js';
@@ -33,6 +35,8 @@ export interface ShokenApp {
   policy: PolicyEngine;
   mcp: McpHub;
   toolNamer: ToolAutoNamer;
+  skills: SkillManager;
+  skillNamer: SkillAutoNamer;
   artifacts: ArtifactStore;
   ledger: ResearchLedgerManager;
   planner: TaskPlanner;
@@ -132,6 +136,7 @@ export async function createShokenApp(options: {
   dbPath?: string;
   workspaceDir?: string;
   seed?: boolean;
+  includeExternalSkills?: boolean;
 } = {}): Promise<ShokenApp> {
   const rootDir = resolveProjectRoot();
   const envDataDir = process.env.SHOKEN_DATA_DIR || process.env.STRATUM_DATA_DIR;
@@ -196,6 +201,16 @@ export async function createShokenApp(options: {
   const ledger = new ResearchLedgerManager(db, artifacts, rag);
   const planner = new TaskPlanner(db);
   const proceedings = new FindingsProceedingsEngine(db, ledger, dataDir, workspaceDir);
+  const isTempOrMemoryDb =
+    dbPath === ':memory:' ||
+    path.resolve(dbPath).toLowerCase().startsWith(path.resolve(os.tmpdir()).toLowerCase());
+  const includeExternalSkills =
+    options.includeExternalSkills !== undefined ? options.includeExternalSkills : !isTempOrMemoryDb;
+  const skillNamer = new SkillAutoNamer(db, getProviderConfig);
+  const skills = new SkillManager(db, embeddings, rootDir, workspaceDir, dataDir, includeExternalSkills);
+  skills.attachNamer(skillNamer);
+  await skills.syncFromDisk();
+
   const runtime = new HarnessRuntime(
     db,
     rag,
@@ -206,7 +221,8 @@ export async function createShokenApp(options: {
     artifacts,
     ledger,
     planner,
-    proceedings
+    proceedings,
+    skills
   );
   const evalRunner = new EvalRunner(db, runtime, getProviderConfig, workspaceDir, ledger, proceedings);
 
@@ -235,6 +251,8 @@ export async function createShokenApp(options: {
     policy,
     mcp,
     toolNamer,
+    skills,
+    skillNamer,
     artifacts,
     ledger,
     planner,

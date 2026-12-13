@@ -65,6 +65,12 @@ const FRIENDLY_CASE_COPY: Record<
     zhGoal: '检验双盲评审分档机制是否生效，以及最终总结是否严格引用评审成果编号。',
     enGoal: 'Checks tiered blind-review admission and mandatory finding citations.',
   },
+  'eval-mid-reasoning-skill': {
+    zhTitle: '推理中动态检索技能',
+    enTitle: 'Mid-Reasoning Skill Retrieval',
+    zhGoal: '检验模型能否在只读巡检发现异常后，于推理途中检索并加载 Level-2 技能与 Level-3 严重度矩阵。',
+    enGoal: 'Checks discovering and loading Level-2 SKILL.md and Level-3 references mid-reasoning after tool observations.',
+  },
 };
 
 type SuiteScope = 'all' | 'core' | 'long_horizon';
@@ -213,6 +219,7 @@ export const EvalDiffPage: React.FC<EvalDiffPageProps> = ({
     if (name === 'research_ledger_anchored') return bi('进度记录无损留存', 'Progress preserved');
     if (name === 'proceedings_tiered_admission') return bi('评审分档生效', 'Tiered admission');
     if (name === 'proceedings_mandatory_citation') return bi('引用评审成果编号', 'Finding cited');
+    if (name === 'skill_progressive_activation') return bi('渐进加载技能', 'Skill activated');
     if (name.startsWith('required_tool:')) {
       return tf('调用工具 {tool}', 'Called {tool}', { tool: name.slice(14) });
     }

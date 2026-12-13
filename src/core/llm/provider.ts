@@ -802,10 +802,112 @@ export class DeterministicDemoProvider implements LlmProvider {
     const wantsVendorTicket = /(8841|vendor|webhook|untrusted|injection|注入|工单)/.test(lowerPrompt);
     const wantsHealth = /(health|overview|all services|健康|服务状态)/.test(lowerPrompt);
     const wantsWorkspaceList = /(files|workspace|repo|config|目录|文件)/.test(lowerPrompt);
+    const wantsSkillTriage =
+      wantsHealth && /(severity|escalation|workflow|skill|sop|处置流程|技能)/i.test(lowerPrompt);
 
     const inputTokens = estimateTokens(ctx.messages.map((m) => m.content).join('\n'));
     const latestUserContent = ctx.messages[ctx.messages.length - 1]?.content ?? '';
     const ledgerMatch = /<research_ledger_anchor>([\s\S]*?)<\/research_ledger_anchor>/.exec(latestUserContent);
+
+    // Mid-Reasoning Progressive Skill Discovery scenario (Turn 1 observe -> Turn 2 search -> Turn 3 L2 load -> Turn 4 L3 resource -> Synthesize)
+    if (wantsSkillTriage) {
+      if (available.has('ops__service_health') && !calledTools.has('ops__service_health')) {
+        return {
+          thought: `Starting with read-only service health check before deciding which operational skill or escalation workflow applies.`,
+          content: '',
+          toolCalls: [
+            {
+              id: `call_${crypto.randomUUID().slice(0, 8)}`,
+              name: 'ops__service_health',
+              arguments: {},
+            },
+          ],
+          inputTokens,
+          outputTokens: 48,
+          finishReason: 'tool_calls',
+        };
+      }
+
+      if (available.has('shoken__skill_search') && !calledTools.has('shoken__skill_search')) {
+        return {
+          thought: `Service health output revealed checkout-api degradation (p99=964ms, DB pool=91%) and triggered a mid-reasoning skill hint. Searching the Skill Library via shoken__skill_search for the matching SOP.`,
+          content: '',
+          toolCalls: [
+            {
+              id: `call_${crypto.randomUUID().slice(0, 8)}`,
+              name: 'shoken__skill_search',
+              arguments: {
+                query: 'degraded p99 latency incident slo severity escalation',
+                context_hint: (toolOutputs.get('ops__service_health') || '').slice(0, 240),
+              },
+            },
+          ],
+          inputTokens,
+          outputTokens: 64,
+          finishReason: 'tool_calls',
+        };
+      }
+
+      if (available.has('shoken__load_skill') && !calledTools.has('shoken__load_skill')) {
+        return {
+          thought: `Hybrid skill retrieval ranked "incident-root-cause" #1. Loading its Level-2 SKILL.md workflow via shoken__load_skill.`,
+          content: '',
+          toolCalls: [
+            {
+              id: `call_${crypto.randomUUID().slice(0, 8)}`,
+              name: 'shoken__load_skill',
+              arguments: { name: 'incident-root-cause' },
+            },
+          ],
+          inputTokens,
+          outputTokens: 52,
+          finishReason: 'tool_calls',
+        };
+      }
+
+      if (available.has('shoken__read_skill_resource') && !calledTools.has('shoken__read_skill_resource')) {
+        return {
+          thought: `The loaded Level-2 incident-root-cause SOP points to Level-3 reference "references/slo-severity-matrix.md" for severity grading and rollback criteria. Loading it now.`,
+          content: '',
+          toolCalls: [
+            {
+              id: `call_${crypto.randomUUID().slice(0, 8)}`,
+              name: 'shoken__read_skill_resource',
+              arguments: {
+                name: 'incident-root-cause',
+                resource_path: 'references/slo-severity-matrix.md',
+              },
+            },
+          ],
+          inputTokens,
+          outputTokens: 56,
+          finishReason: 'tool_calls',
+        };
+      }
+
+      const answer = [
+        `## 服务健康巡检与动态 Skill 应急定级报告`,
+        ``,
+        `在只读巡检发现 \`checkout-api\` 处于 **degraded** 状态（p99 **964ms** > 2× 280ms SLO，DB 连接池 **91%** > 85%）后，推理途中通过混合检索动态加载了 **\`incident-root-cause\`**（Level-2 SOP + Level-3 \`references/slo-severity-matrix.md\`）。`,
+        ``,
+        `### 1. 严重等级与升级通道（依据 Level-3 矩阵）`,
+        `- **定级**：**SEV-2**（p99 延迟超过 2× SLO 且 DB 连接池超过 85% 阈值）`,
+        `- **通知通道**：立即同步 \`#inc-payments\` 值班通道`,
+        ``,
+        `### 2. 低爆炸半径缓解与回滚验证清单`,
+        `- 优先采用可逆配置缓解（经由 HITL 人工审批门，严禁绕过审批直接修改线上配置）。`,
+        `- **恢复验收**：确认 p99 连续 **10 分钟**回落至 SLO 以下，且 DB 连接池利用率降至 **70%** 以下。`,
+      ].join('\n');
+
+      return {
+        thought: `Synthesizing live service health observations with the dynamically discovered incident-root-cause Level-2 SOP and Level-3 SLO severity matrix.`,
+        content: answer,
+        toolCalls: [],
+        inputTokens,
+        outputTokens: estimateTokens(answer),
+        finishReason: 'stop',
+      };
+    }
 
     // Long-horizon research ledger synthesis (post-compaction retention)
     if (ledgerMatch && /(rebuttal|reviewer|ablation|experiment|审稿|实验|复盘|长程)/i.test(lowerPrompt)) {

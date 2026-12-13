@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BookOpen,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -24,6 +25,7 @@ import {
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { ToggleSwitch } from '../components/ToggleSwitch';
+import { SkillsPanel } from '../components/SkillsPanel';
 import type { McpServerStatus, McpToolSchema, PolicyAction, PolicyRule } from '../lib/types';
 
 interface McpPreset {
@@ -114,7 +116,7 @@ interface SchemaProp {
   default?: unknown;
 }
 
-type LeftSelection = { kind: 'server'; id: string } | { kind: 'add' } | { kind: 'policy' };
+type LeftSelection = { kind: 'server'; id: string } | { kind: 'add' } | { kind: 'skills' } | { kind: 'policy' };
 
 export const McpPolicyPage: React.FC<{
   sidebarOpen?: boolean;
@@ -124,6 +126,7 @@ export const McpPolicyPage: React.FC<{
   const { bi, tf } = useI18n();
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   const [rules, setRules] = useState<PolicyRule[]>([]);
+  const [skillCount, setSkillCount] = useState<number>(0);
   const [selection, setSelection] = useState<LeftSelection>({ kind: 'server', id: 'workspace' });
   const [toast, setToast] = useState<string | null>(null);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
@@ -158,9 +161,14 @@ export const McpPolicyPage: React.FC<{
   };
 
   const loadAll = async () => {
-    const [mcpRes, polRes] = await Promise.all([api.listMcpServers(), api.listPolicyRules()]);
+    const [mcpRes, polRes, sklRes] = await Promise.all([
+      api.listMcpServers(),
+      api.listPolicyRules(),
+      api.listSkills().catch(() => ({ skills: [], stats: { total: 0, enabled: 0, pinned: 0, quarantined: 0 } })),
+    ]);
     setServers(mcpRes.servers);
     setRules(polRes.rules);
+    setSkillCount(sklRes.stats.enabled);
     setSelection((prev) => {
       if (prev.kind === 'server' && !mcpRes.servers.some((s) => s.config.id === prev.id)) {
         const first = mcpRes.servers[0];
@@ -384,7 +392,9 @@ export const McpPolicyPage: React.FC<{
               <PanelLeft className="w-4 h-4" />
             </button>
           )}
-          <span className="text-[14px] font-semibold">{bi('工具与权限', 'Tools & Permissions')}</span>
+          <span className="text-[14px] font-semibold truncate">
+            {bi('工具、技能和权限', 'Tools, Skills & Permissions')}
+          </span>
         </div>
 
         <div className="flex-1 overflow-y-auto p-2.5 space-y-4">
@@ -430,6 +440,29 @@ export const McpPolicyPage: React.FC<{
             >
               <Plus className="w-3.5 h-3.5" />
               <span>{bi('添加外部工具', 'Add Service')}</span>
+            </button>
+          </div>
+
+          <div className="pt-3 hairline-t space-y-1">
+            <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
+              {bi('能力扩展', 'Capabilities')}
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelection({ kind: 'skills' })}
+              className={`w-full px-3 py-2 rounded-xl text-left text-[13px] flex items-center justify-between gap-2 transition btn-press cursor-pointer ${
+                selection.kind === 'skills'
+                  ? 'bg-[var(--bg-recessed)] text-[var(--ink-primary)] font-medium'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2">
+                <BookOpen className="w-4 h-4 opacity-75" />
+                <span>{bi('技能库', 'Skill Library')}</span>
+              </span>
+              {skillCount > 0 && (
+                <span className="font-mono-tech text-[11px] text-[var(--ink-muted)]">{skillCount}</span>
+              )}
             </button>
           </div>
 
@@ -865,6 +898,20 @@ export const McpPolicyPage: React.FC<{
                 </div>
               </div>
             </div>
+          )}
+
+          {/* ========= 视图 S: 技能库 ========= */}
+          {selection.kind === 'skills' && (
+            <SkillsPanel
+              onRefreshHealth={() => {
+                onRefreshHealth();
+                api
+                  .listSkills()
+                  .then((r) => setSkillCount(r.stats.enabled))
+                  .catch(() => null);
+              }}
+              onNotify={flashToast}
+            />
           )}
 
           {/* ========= 视图 C: 权限控制 ========= */}

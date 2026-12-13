@@ -5,6 +5,7 @@ import {
   ArrowDown,
   ArrowUp,
   Award,
+  BookOpen,
   Brain,
   Check,
   CheckCircle2,
@@ -50,6 +51,7 @@ import type {
   RunRecord,
   SavedProviderProfile,
   SettingsPayload,
+  SkillRecord,
   TaskPlanSnapshot,
   TrajectoryStep,
 } from '../lib/types';
@@ -139,6 +141,8 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   const [draftFiles, setDraftFiles] = useState<DraftFile[]>([]);
   const [enableRag, setEnableRag] = useState(true);
   const [enableMemory, setEnableMemory] = useState(true);
+  const [enableSkills, setEnableSkills] = useState(true);
+  const [availableSkills, setAvailableSkills] = useState<SkillRecord[]>([]);
   const [executionMode, setExecutionMode] = useState<ExecutionMode>('auto');
   const [permissionMode, setPermissionModeState] = useState<PermissionMode>(
     () => readSavedPermissionMode() ?? 'ask'
@@ -233,6 +237,8 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
         return { color: 'var(--accent-rag)', label: bi('检索', 'RAG') };
       case 'memory_gate':
         return { color: 'var(--accent-ok)', label: bi('记忆', 'Memory') };
+      case 'skill_activation':
+        return { color: 'var(--accent-primary)', label: bi('技能', 'Skill') };
       case 'tool_call':
         return { color: 'var(--accent-signal)', label: bi('调用', 'Call') };
       case 'tool_result':
@@ -256,12 +262,14 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
 
   const loadSettings = async () => {
     try {
-      const [res, mcpRes] = await Promise.all([
+      const [res, mcpRes, skillRes] = await Promise.all([
         api.getSettings(),
         api.listMcpServers().catch(() => ({ servers: [] })),
+        api.listSkills(lang).catch(() => ({ skills: [] as SkillRecord[] })),
       ]);
       setSettings(res.settings);
       setProfiles(res.profiles);
+      setAvailableSkills(skillRes.skills.filter((s) => s.enabled && s.securityStatus !== 'quarantined'));
       const nameMap: Record<string, string> = {};
       for (const s of mcpRes.servers) {
         for (const t of s.tools) {
@@ -330,7 +338,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
 
   useEffect(() => {
     loadSettings();
-  }, [profileVersion]);
+  }, [profileVersion, lang]);
 
   useEffect(() => {
     loadThread(selectedSessionId);
@@ -615,6 +623,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
       const options: Partial<RunOptions> = {
         enableRag,
         enableMemory,
+        enableSkills,
         strictPolicy: permissionMode !== 'full_access',
         executionMode,
         permissionMode,
@@ -846,6 +855,23 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   const isEmptyDraft = selectedSessionId === null || threadItems.length === 0;
   const boardBadgeCount = sessionLedger.length + sessionFindings.length + (latestPlan ? 1 : 0);
 
+  const slashSkillMatches = useMemo(() => {
+    if (!enableSkills) return [];
+    const m = /^\/([^\s]*)$/i.exec(prompt);
+    if (!m) return [];
+    const q = m[1]!.toLowerCase();
+    return availableSkills
+      .filter(
+        (s) =>
+          !q ||
+          s.name.toLowerCase().includes(q) ||
+          (s.displayName ?? '').toLowerCase().includes(q) ||
+          (s.friendlySummary ?? '').toLowerCase().includes(q) ||
+          s.description.toLowerCase().includes(q)
+      )
+      .slice(0, 8);
+  }, [prompt, availableSkills, enableSkills]);
+
   const composerElement = (
     <div
       ref={composerRef}
@@ -914,6 +940,46 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
         </div>
       )}
 
+      {slashSkillMatches.length > 0 && (
+        <div className="mb-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 space-y-0.5 animate-popover-in">
+          <div className="px-2 py-0.5 text-[11px] text-[var(--ink-muted)] flex items-center justify-between">
+            <span className="inline-flex items-center gap-1">
+              <BookOpen className="w-3 h-3 text-[var(--accent-primary)]" />
+              {bi('显式调用技能', 'Invoke Skill')}
+            </span>
+            <span className="font-mono-tech text-[10px]">/skill</span>
+          </div>
+          {slashSkillMatches.map((sk) => (
+            <button
+              key={sk.name}
+              type="button"
+              onClick={() => {
+                setPrompt(`/${sk.name} `);
+                textareaRef.current?.focus();
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 cursor-pointer"
+            >
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">
+                    {sk.displayName || sk.name}
+                  </span>
+                  <span className="font-mono-tech text-[10.5px] text-[var(--ink-muted)] truncate">
+                    /{sk.name}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                  {sk.friendlySummary || sk.description}
+                </div>
+              </div>
+              <span className="font-mono-tech text-[10px] text-[var(--ink-muted)] shrink-0">
+                ~{sk.tokenCount}t
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
       <textarea
         ref={textareaRef}
         rows={isEmptyDraft ? 2 : 1}
@@ -921,6 +987,11 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
         onChange={(e) => setPrompt(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' && !e.shiftKey) {
+            if (slashSkillMatches.length > 0) {
+              e.preventDefault();
+              setPrompt(`/${slashSkillMatches[0]!.name} `);
+              return;
+            }
             e.preventDefault();
             handleSend();
           }
@@ -1007,6 +1078,16 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                     {bi('长期记忆', 'Memory')}
                   </span>
                   <ToggleSwitch size="sm" checked={enableMemory} onChange={setEnableMemory} label={bi('长期记忆', 'Memory')} />
+                </div>
+                <div
+                  onClick={() => setEnableSkills((v) => !v)}
+                  className="w-full px-2.5 py-1.5 rounded-xl text-[12.5px] hover:bg-[var(--bg-hover)] flex items-center justify-between cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <BookOpen className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                    {bi('动态技能检索', 'Dynamic Skills')}
+                  </span>
+                  <ToggleSwitch size="sm" checked={enableSkills} onChange={setEnableSkills} label={bi('动态技能检索', 'Dynamic Skills')} />
                 </div>
 
                 <div className="hairline-t my-1" />
@@ -2270,6 +2351,41 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                   </div>
                 ) : telemetrySub === 'context' ? (
                   <div className="space-y-3">
+                    {/* 本轮动态激活技能 */}
+                    {(activeItem.run.skillActivations?.length ?? 0) > 0 && (
+                      <div className="rounded-xl p-3 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
+                        <div className="flex items-center justify-between text-[12px]">
+                          <span className="font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5">
+                            <BookOpen className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                            {bi('动态激活技能', 'Active Skills')}
+                          </span>
+                          <span className="font-mono-tech text-[11px] text-[var(--ink-muted)]">
+                            {activeItem.run.skillActivations!.length}
+                          </span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {activeItem.run.skillActivations!.map((act, idx) => (
+                            <div
+                              key={`${act.skillName}_${idx}`}
+                              className="rounded-lg px-2.5 py-1.5 bg-[var(--bg-recessed)] text-[11.5px] space-y-0.5"
+                            >
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="font-mono-tech font-medium text-[var(--ink-primary)] truncate">
+                                  {act.skillName}
+                                </span>
+                                <span className="font-mono-tech text-[10px] px-1.5 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] shrink-0">
+                                  L{act.loadedLevel} · {Math.round(act.score * 100)}%
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-[var(--ink-secondary)] leading-snug">
+                                {act.reason}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {/* 压缩后摘要展示区 */}
                     <div className="rounded-xl p-3 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2">
                       <div className="flex items-center justify-between text-[12px]">
@@ -2464,7 +2580,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                             </span>
                           ) : (
                             <span className="font-mono-tech text-[11px] font-semibold text-[var(--accent-rag)]">
-                              [{chunk.citationId}] {chunk.rrfScore}
+                              [{chunk.citationId}] {Math.min(100, Math.round(chunk.rerankScore * 100))}%
                             </span>
                           )}
                           <span className="font-mono-tech text-[11px] text-[var(--ink-muted)]">{chunk.tokenCount}t</span>
@@ -2502,7 +2618,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                                   : 'var(--accent-danger)',
                           }}
                         >
-                          {m.verdict} · {m.compositeScore}
+                          {m.verdict} · {Math.round(m.compositeScore * 100)}%
                         </span>
                         <span className="text-[11px] text-[var(--ink-muted)]">{m.tier}</span>
                       </div>

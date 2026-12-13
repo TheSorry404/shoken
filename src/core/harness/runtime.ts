@@ -14,6 +14,7 @@ import type {
   RunOptions,
   RunRecord,
   SessionRecord,
+  SkillActivationRecord,
   StepKind,
   TaskPlanSnapshot,
   TrajectoryStep,
@@ -22,6 +23,7 @@ import type { ShokenDatabase } from '../storage/db.js';
 import type { HybridRagEngine } from '../rag/retriever.js';
 import type { MemoryManager } from '../memory/manager.js';
 import type { McpHub } from '../mcp/client.js';
+import type { SkillManager } from '../skills/manager.js';
 import { PolicyEngine, scanUntrustedText } from '../policy/engine.js';
 import { evaluateActionSafety, type PriorApprovedAction } from '../policy/safety-judge.js';
 import { estimateTokens, sha256 } from '../rag/chunker.js';
@@ -56,6 +58,10 @@ interface InternalCheckpointState {
   activePlan: TaskPlanSnapshot | null;
   findingsModeActive: boolean;
   unlockedTools: string[];
+  activeSkills?: string[];
+  suggestedSkills?: string[];
+  skillActivations?: SkillActivationRecord[];
+  skillTokens?: number;
   lastCompactionSummary?: string;
   approvedActions?: PriorApprovedAction[];
 }
@@ -247,6 +253,60 @@ const NATIVE_UPDATE_PLAN_TOOL: McpToolSchema = {
   },
 };
 
+const NATIVE_SKILL_SEARCH_TOOL: McpToolSchema = {
+  name: 'skill_search',
+  qualifiedName: 'shoken__skill_search',
+  serverId: 'shoken',
+  serverName: 'Shoken Harness Kernel',
+  description:
+    'Dynamically search available Agent Skills mid-reasoning using Hybrid Lexical + Vector retrieval. Call whenever a newly discovered sub-problem, error log, domain workflow, or user request may match a specialized skill.',
+  riskTier: 'read',
+  inputSchema: {
+    type: 'object',
+    required: ['query'],
+    properties: {
+      query: { type: 'string', description: 'Keywords describing the workflow, problem, or error pattern' },
+      context_hint: { type: 'string', description: 'Optional excerpt of current tool output or reasoning context' },
+      top_k: { type: 'number', description: 'Max skill candidates to return (default 4)' },
+    },
+  },
+};
+
+const NATIVE_LOAD_SKILL_TOOL: McpToolSchema = {
+  name: 'load_skill',
+  qualifiedName: 'shoken__load_skill',
+  serverId: 'shoken',
+  serverName: 'Shoken Harness Kernel',
+  description:
+    'Progressively load the full Level-2 SKILL.md workflow instructions for a specific skill by name. Follow the loaded checklist carefully before proceeding.',
+  riskTier: 'read',
+  inputSchema: {
+    type: 'object',
+    required: ['name'],
+    properties: {
+      name: { type: 'string', description: 'Exact skill slug name (e.g. systematic-debugging, incident-root-cause)' },
+    },
+  },
+};
+
+const NATIVE_READ_SKILL_RESOURCE_TOOL: McpToolSchema = {
+  name: 'read_skill_resource',
+  qualifiedName: 'shoken__read_skill_resource',
+  serverId: 'shoken',
+  serverName: 'Shoken Harness Kernel',
+  description:
+    'Load a Level-3 bundled reference doc, checklist, or script inside an already-discovered skill directory (e.g. references/triage-checklist.md).',
+  riskTier: 'read',
+  inputSchema: {
+    type: 'object',
+    required: ['name', 'resource_path'],
+    properties: {
+      name: { type: 'string', description: 'Skill slug name' },
+      resource_path: { type: 'string', description: 'Relative path listed under the skill bundled resources' },
+    },
+  },
+};
+
 export class HarnessRuntime {
   private readonly events = new EventEmitter();
   private readonly pendingApprovals = new Map<string, (res: ApprovalResolution) => void>();
@@ -268,7 +328,8 @@ export class HarnessRuntime {
     private readonly artifacts?: ArtifactStore,
     private readonly ledger?: ResearchLedgerManager,
     private readonly planner?: TaskPlanner,
-    private readonly proceedings?: FindingsProceedingsEngine
+    private readonly proceedings?: FindingsProceedingsEngine,
+    private readonly skills?: SkillManager
   ) {
     this.events.setMaxListeners(100);
   }
@@ -329,6 +390,7 @@ export class HarnessRuntime {
       systemTokens,
       memoryTokens,
       ragTokens,
+      skillTokens: state.skillTokens || 0,
       conversationTokens,
       toolTokens,
       totalTokens,
@@ -346,6 +408,7 @@ export class HarnessRuntime {
       deferredToolsActive,
       ledgerAnchoredCount: state.ledgerAnchoredCount || 0,
       mainFindingsPinned: state.mainFindingsPinned || 0,
+      activeSkillCount: state.activeSkills?.length ?? 0,
       ...(state.lastCompactionSummary ? { compactionSummary: state.lastCompactionSummary } : {}),
     };
   }
@@ -962,6 +1025,7 @@ export class HarnessRuntime {
       `6. For large offloaded artifacts, prefer shoken__search_artifact to pinpoint exact lines before calling shoken__read_artifact, and avoid redundant re-reads of identical content.`,
       `7. Before making edits, inspect the actual target text and apply scoped changes cleanly rather than spinning in verification loops.`,
       `8. For multi-step work or when hitting unexpected errors/blockers, call shoken__update_plan to maintain and dynamically revise your todo list (add, remove, reorder, or mark steps done/in_progress/blocked) as the task evolves.`,
+      `9. Progressive Skill Disclosure: Use shoken__skill_search, shoken__load_skill, and shoken__read_skill_resource whenever the task or a mid-reasoning tool observation reveals a specialized workflow or matches a <skill_hint>.`,
       profileLines.length > 0 ? `\n## Operator Profile\n${profileLines.join('\n')}` : '',
       filesDirective ? `\n## Global Instruction Files\n${filesDirective}` : '',
       cfg.customSystemPrompt?.trim() ? `\n## Operator Custom Instructions\n${cfg.customSystemPrompt.trim()}` : '',
@@ -1181,12 +1245,52 @@ export class HarnessRuntime {
               .join('\n')}\n</negative_findings_warning>`
           : '';
 
+      // 3e. Progressive Skill Disclosure (Stage 1: Pre-Turn Routing — Append, Don't Edit!)
+      let skillCatalogXml = '';
+      let autoSkillsXml = '';
+      let initialActiveSkills: string[] = [];
+      let initialSkillActivations: SkillActivationRecord[] = [];
+      let initialSkillTokens = 0;
+
+      if (this.skills && run.options.enableSkills !== false) {
+        const routed = await this.skills.routePreTurn(run.prompt);
+        skillCatalogXml = routed.availableCatalogXml;
+        autoSkillsXml = routed.autoActivatedXml;
+        initialActiveSkills = routed.activeSkillNames;
+        initialSkillActivations = routed.activations;
+        initialSkillTokens = routed.skillTokens;
+        if (routed.activations.length > 0) {
+          run.skillActivations = [...(run.skillActivations ?? []), ...routed.activations];
+          this.db.saveRun(run);
+          for (const act of routed.activations) {
+            this.emit(run.id, 'skill.activated', act);
+            this.recordStep(
+              run,
+              'skill_activation',
+              `Skill Activated [${act.stage}]: ${act.skillName} (L${act.loadedLevel})`,
+              act.reason,
+              {
+                skillName: act.skillName,
+                stage: act.stage,
+                loadedLevel: act.loadedLevel,
+                score: act.score,
+                matchedSignals: act.matchedSignals,
+              },
+              estimateTokens(autoSkillsXml),
+              2
+            );
+          }
+        }
+      }
+
       // Append dynamic per-turn anchors cleanly at the tail (Append, Don't Edit!)
       const dynamicTailBlocks = [
         ledgerAnchor.text,
         planAnchorText,
         mainProgramText,
         negativeBlock,
+        skillCatalogXml,
+        autoSkillsXml,
         memoryContextText ? `<verified_memory>\n${memoryContextText}\n</verified_memory>` : '',
         ragContextText ? `<retrieved_knowledge>\n${ragContextText}\n</retrieved_knowledge>` : '',
         findingsModeActive
@@ -1227,6 +1331,10 @@ export class HarnessRuntime {
         activePlan,
         findingsModeActive,
         unlockedTools: [],
+        activeSkills: initialActiveSkills,
+        suggestedSkills: [...initialActiveSkills],
+        skillActivations: initialSkillActivations,
+        skillTokens: initialSkillTokens,
         approvedActions: [],
       };
 
@@ -1315,6 +1423,9 @@ export class HarnessRuntime {
     const nativeTools: McpToolSchema[] = [
       NATIVE_READ_ARTIFACT_TOOL,
       NATIVE_SEARCH_ARTIFACT_TOOL,
+      ...(this.skills
+        ? [NATIVE_SKILL_SEARCH_TOOL, NATIVE_LOAD_SKILL_TOOL, NATIVE_READ_SKILL_RESOURCE_TOOL]
+        : []),
       ...(this.planner ? [NATIVE_UPDATE_PLAN_TOOL] : []),
       ...(this.ledger ? [NATIVE_LEDGER_UPSERT_TOOL, NATIVE_LEDGER_QUERY_TOOL] : []),
       ...(this.proceedings ? [NATIVE_SEARCH_FINDINGS_TOOL, NATIVE_READ_FINDING_TOOL] : []),
@@ -1674,6 +1785,173 @@ export class HarnessRuntime {
             consecutiveSingleRead = { name: '', count: 0 };
           }
           callCountsInEpoch.set(sig, priorSigCount + 1);
+
+          if (tc.name === 'shoken__skill_search' && this.skills) {
+            const q = String(tc.arguments.query ?? '');
+            const contextHint =
+              typeof tc.arguments.context_hint === 'string' ? tc.arguments.context_hint : undefined;
+            const topK = Math.min(8, Math.max(1, Number(tc.arguments.top_k ?? 4) || 4));
+            const t0 = performance.now();
+            const matches = await this.skills.searchSkills(q, { topK, contextHint });
+            const ms = Math.round(performance.now() - t0);
+            const activeSet = new Set(state.activeSkills ?? []);
+            const outJson = JSON.stringify(
+              {
+                query: q,
+                matchedCount: matches.length,
+                skills: matches.map((m) => ({
+                  name: m.skill.name,
+                  score: m.compositeScore,
+                  lexicalScore: m.lexicalScore,
+                  vectorScore: m.vectorScore,
+                  triggerBoost: m.triggerBoost,
+                  matchedSignals: m.matchedSignals,
+                  alreadyLoaded: activeSet.has(m.skill.name),
+                  description: m.skill.description,
+                  tokenCost: m.skill.tokenCount,
+                  resources: m.skill.resources.map((r) => r.relativePath),
+                })),
+              },
+              null,
+              2
+            );
+            state.toolsUsed.push(tc.name);
+            messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: outJson });
+            this.recordStep(
+              run,
+              'tool_call',
+              `Skill Search: "${q}"`,
+              JSON.stringify(tc.arguments),
+              { toolName: tc.name },
+              12,
+              1
+            );
+            this.recordStep(
+              run,
+              'tool_result',
+              `Skill Candidates (${matches.length})`,
+              outJson,
+              { toolName: tc.name },
+              estimateTokens(outJson),
+              ms
+            );
+            this.saveCheckpoint(run, messages, state);
+            continue;
+          }
+
+          if (tc.name === 'shoken__load_skill' && this.skills) {
+            const skillName = String(tc.arguments.name ?? '').trim();
+            const loaded = this.skills.loadSkill(skillName);
+            state.toolsUsed.push(tc.name);
+            if (!state.activeSkills) state.activeSkills = [];
+            if (!state.suggestedSkills) state.suggestedSkills = [];
+            if (!state.skillActivations) state.skillActivations = [];
+
+            const alreadyActive = loaded.skill ? state.activeSkills.includes(loaded.skill.name) : false;
+            const toolContent =
+              loaded.ok && alreadyActive
+                ? `Skill "${loaded.skill!.name}" is already active in your current context. Refer to the previously loaded instructions or call shoken__read_skill_resource for bundled references.`
+                : loaded.content;
+
+            messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: toolContent });
+            this.recordStep(
+              run,
+              'tool_call',
+              `Load Skill: ${skillName}`,
+              JSON.stringify(tc.arguments),
+              { toolName: tc.name },
+              10,
+              1
+            );
+            this.recordStep(
+              run,
+              'tool_result',
+              loaded.ok ? `Skill Loaded (L2): ${loaded.skill!.name}` : `Skill Load Failed: ${skillName}`,
+              toolContent,
+              { toolName: tc.name, isError: !loaded.ok },
+              estimateTokens(toolContent),
+              2
+            );
+
+            if (loaded.ok && loaded.skill && !alreadyActive) {
+              state.activeSkills.push(loaded.skill.name);
+              if (!state.suggestedSkills.includes(loaded.skill.name)) {
+                state.suggestedSkills.push(loaded.skill.name);
+              }
+              state.skillTokens = (state.skillTokens || 0) + loaded.skill.tokenCount;
+              const act: SkillActivationRecord = {
+                skillName: loaded.skill.name,
+                stage: 'mid_reasoning',
+                loadedLevel: 2,
+                score: 1.0,
+                matchedSignals: ['agent_load_skill'],
+                reason: 'Dynamically loaded by agent mid-reasoning via shoken__load_skill',
+                activatedAt: new Date().toISOString(),
+              };
+              state.skillActivations.push(act);
+              run.skillActivations = [...(run.skillActivations ?? []), act];
+              this.db.saveRun(run);
+              this.emit(run.id, 'skill.activated', act);
+              this.recordStep(
+                run,
+                'skill_activation',
+                `Skill Activated [mid_reasoning]: ${loaded.skill.name} (L2)`,
+                act.reason,
+                { skillName: loaded.skill.name, stage: 'mid_reasoning', loadedLevel: 2 },
+                loaded.skill.tokenCount,
+                1
+              );
+            }
+            this.saveCheckpoint(run, messages, state);
+            continue;
+          }
+
+          if (tc.name === 'shoken__read_skill_resource' && this.skills) {
+            const skillName = String(tc.arguments.name ?? '').trim();
+            const resourcePath = String(tc.arguments.resource_path ?? '').trim();
+            const res = this.skills.readResource(skillName, resourcePath);
+            state.toolsUsed.push(tc.name);
+            messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: res.content });
+            this.recordStep(
+              run,
+              'tool_call',
+              `Read Skill Resource: ${skillName}/${resourcePath}`,
+              JSON.stringify(tc.arguments),
+              { toolName: tc.name },
+              10,
+              1
+            );
+            this.recordStep(
+              run,
+              'tool_result',
+              res.ok
+                ? `Skill Resource (L3): ${skillName}/${resourcePath}`
+                : `Skill Resource Error: ${skillName}/${resourcePath}`,
+              res.content,
+              { toolName: tc.name, isError: !res.ok },
+              estimateTokens(res.content),
+              2
+            );
+            if (res.ok) {
+              const act: SkillActivationRecord = {
+                skillName,
+                stage: 'mid_reasoning',
+                loadedLevel: 3,
+                score: 1.0,
+                matchedSignals: [resourcePath],
+                reason: `Loaded Level-3 skill resource: ${resourcePath}`,
+                resourcePath,
+                activatedAt: new Date().toISOString(),
+              };
+              if (!state.skillActivations) state.skillActivations = [];
+              state.skillActivations.push(act);
+              run.skillActivations = [...(run.skillActivations ?? []), act];
+              this.db.saveRun(run);
+              this.emit(run.id, 'skill.activated', act);
+            }
+            this.saveCheckpoint(run, messages, state);
+            continue;
+          }
 
           // Handle built-in Harness Context Engineering meta-tools
           if (tc.name === 'shoken__tool_search') {
@@ -2127,11 +2405,51 @@ export class HarnessRuntime {
           }
 
           state.toolsUsed.push(tc.name);
+
+          // Mid-Reasoning Observation-Driven Skill Hinting (zero extra LLM calls!):
+          // Detect when a fresh tool observation uncovers a domain/error matching an unloaded skill.
+          let finalToolMessageContent = modelToolContent;
+          if (this.skills && run.options.enableSkills !== false && !scannedOut.injectionDetected) {
+            if (!state.activeSkills) state.activeSkills = [];
+            if (!state.suggestedSkills) state.suggestedSkills = [];
+            const hints = await this.skills.detectMidReasoningHints({
+              observationText: safeToolText,
+              thoughtText: response.thought,
+              activeSkillNames: state.activeSkills,
+              alreadySuggested: state.suggestedSkills,
+            });
+            if (hints.length > 0) {
+              const hint = hints[0]!;
+              state.suggestedSkills.push(hint.skill.name);
+              finalToolMessageContent = `${modelToolContent}\n\n${hint.hintBlock}`;
+              if (!state.skillActivations) state.skillActivations = [];
+              state.skillActivations.push(hint.activationRecord);
+              run.skillActivations = [...(run.skillActivations ?? []), hint.activationRecord];
+              this.db.saveRun(run);
+              this.emit(run.id, 'skill.suggested', hint.activationRecord);
+              this.recordStep(
+                run,
+                'skill_activation',
+                `Mid-Reasoning Skill Hint: ${hint.skill.name} (${Math.round(hint.score * 100)}%)`,
+                hint.activationRecord.reason,
+                {
+                  skillName: hint.skill.name,
+                  stage: 'mid_reasoning_hint',
+                  loadedLevel: 1,
+                  score: hint.score,
+                  matchedSignals: hint.matchedSignals,
+                },
+                0,
+                1
+              );
+            }
+          }
+
           messages.push({
             role: 'tool',
             toolCallId: tc.id,
             toolName: tc.name,
-            content: modelToolContent,
+            content: finalToolMessageContent,
           });
 
           this.recordStep(

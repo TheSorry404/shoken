@@ -24,8 +24,12 @@ import type {
   SavedProviderProfile,
   SessionRecord,
   SettingsPayload,
+  SkillDirectoryStatus,
+  SkillMatchResult,
+  SkillRecord,
   TaskPlanSnapshot,
   TrajectoryStep,
+  UiLanguage,
   VectorBackendType,
   VectorStoreHealth,
 } from './types';
@@ -315,6 +319,69 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
+
+  // Skills (SKILL.md Progressive Disclosure & Mid-Reasoning Retrieval)
+  listSkills: (lang?: UiLanguage) =>
+    request<{
+      skills: SkillRecord[];
+      directories?: SkillDirectoryStatus[];
+      stats: { total: number; enabled: number; pinned: number; quarantined: number };
+    }>(lang ? `/api/skills?lang=${encodeURIComponent(lang)}` : '/api/skills'),
+  renameSkills: (body: { lang?: UiLanguage; force?: boolean; limit?: number } = {}) =>
+    request<{
+      updated: number;
+      remaining: number;
+      usedModel: string | null;
+      skills: SkillRecord[];
+    }>('/api/skills/rename', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  createOrImportSkill: (body: {
+    rawMarkdown?: string;
+    name?: string;
+    description?: string;
+    body?: string;
+    triggers?: string[];
+    tags?: string[];
+    enabled?: boolean;
+    pinned?: boolean;
+  }) =>
+    request<{ skill: SkillRecord }>('/api/skills', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateSkill: (
+    name: string,
+    patch: Partial<{
+      description: string;
+      body: string;
+      triggers: string[];
+      tags: string[];
+      enabled: boolean;
+      pinned: boolean;
+    }>
+  ) =>
+    request<{ skill: SkillRecord }>(`/api/skills/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    }),
+  deleteSkill: (name: string) =>
+    request<{ ok: boolean }>(`/api/skills/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  searchSkills: (body: { query: string; contextHint?: string; topK?: number; includeDisabled?: boolean }) =>
+    request<{ query: string; latencyMs: number; matches: SkillMatchResult[] }>('/api/skills/search', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reloadSkills: () =>
+    request<{ skills: SkillRecord[]; directories?: SkillDirectoryStatus[]; count: number }>(
+      '/api/skills/reload',
+      { method: 'POST' }
+    ),
+  readSkillResource: (name: string, resourcePath: string) =>
+    request<{ name: string; resourcePath: string; content: string }>(
+      `/api/skills/${encodeURIComponent(name)}/resource?path=${encodeURIComponent(resourcePath)}`
+    ),
 
   // Eval
   listEvalCases: () => request<{ cases: EvalCase[] }>('/api/eval/cases'),

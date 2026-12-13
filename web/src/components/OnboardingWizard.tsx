@@ -15,7 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
-import { SUPPORTED_LANGUAGES, useI18n } from '../lib/i18n';
+import { SUPPORTED_LANGUAGES, detectBrowserLanguage, useI18n } from '../lib/i18n';
 import { INSTRUCT_TEMPLATES, ROLE_PRESETS, USE_CASE_OPTIONS } from '../lib/onboarding';
 import { PROVIDER_PRESETS } from '../lib/providers';
 import { ProviderLogo } from './ProviderLogo';
@@ -57,15 +57,26 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   onComplete,
   onSkip,
 }) => {
-  const { bi } = useI18n();
-  const [step, setStep] = useState<0 | 1 | 2 | 3>(0);
+  const { lang, bi } = useI18n();
+  const [step, setStep] = useState<0 | 1 | 2 | 3 | 4>(0);
   const [saving, setSaving] = useState(false);
 
-  // Step 1: Identity & Language
+  // Step 1: Language (defaults to browser language on first-time onboarding)
+  const [uiLang, setUiLang] = useState<UiLanguage>(() => {
+    const stored =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem('shoken-lang') || localStorage.getItem('stratum-lang')
+        : null;
+    if (!initialSettings.onboardingCompleted && !stored) {
+      return detectBrowserLanguage();
+    }
+    return lang || initialSettings.uiLanguage || detectBrowserLanguage();
+  });
+  const [replyLang, setReplyLang] = useState<ReplyLanguage>(initialSettings.replyLanguage || 'auto');
+
+  // Step 2: Identity
   const [userName, setUserName] = useState(initialSettings.userName || '');
   const [userRole, setUserRole] = useState(initialSettings.userRole || '');
-  const [uiLang, setUiLang] = useState<UiLanguage>(initialSettings.uiLanguage || 'zh-CN');
-  const [replyLang, setReplyLang] = useState<ReplyLanguage>(initialSettings.replyLanguage || 'auto');
 
   // Step 2: Primary Tasks
   const [primaryUseCases, setPrimaryUseCases] = useState<string[]>(initialSettings.primaryUseCases ?? []);
@@ -260,11 +271,12 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
   );
 
   const stepsMeta = [
-    { id: 0, zh: '身份', en: 'Profile' },
-    { id: 1, zh: '任务', en: 'Goals' },
-    { id: 2, zh: '指令', en: 'Instructions' },
-    { id: 3, zh: '模型', en: 'Model' },
-  ] as const;
+    { id: 0 as const, zh: '语言', en: 'Language' },
+    { id: 1 as const, zh: '身份', en: 'Profile' },
+    { id: 2 as const, zh: '任务', en: 'Goals' },
+    { id: 3 as const, zh: '指令', en: 'Instructions' },
+    { id: 4 as const, zh: '模型', en: 'Model' },
+  ];
 
   return (
     <div
@@ -312,9 +324,67 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
       {/* 全屏宽松主体：光学中心偏上布局（Optical Center） */}
       <main className="flex-1 overflow-y-auto px-6">
         <div className="w-full max-w-[580px] mx-auto pt-[9vh] pb-20 space-y-9">
-          {/* ========= STEP 1: 身份与语言 ========= */}
+          {/* ========= STEP 1: 语言选择（优先） ========= */}
           {step === 0 && (
             <div key="ob-0" className="space-y-8 animate-view-in">
+              <div className="space-y-2">
+                <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-tight leading-tight">
+                  {bi('选择你的语言', 'Choose Your Language')}
+                </h1>
+                <p className="text-[14px] text-[var(--ink-secondary)] m-0">
+                  {bi(
+                    '默认已跟随浏览器语言，你可以随时在此或设置中切换。',
+                    'Matched to your browser language by default. You can change this anytime.'
+                  )}
+                </p>
+              </div>
+
+              <div className="space-y-5">
+                <div>
+                  <label className="block text-[13px] font-medium text-[var(--ink-secondary)] mb-2">
+                    {bi('界面语言', 'Interface Language')}
+                  </label>
+                  <select
+                    value={uiLang}
+                    onChange={(e) => {
+                      const next = e.target.value as UiLanguage;
+                      setUiLang(next);
+                      onUiLanguageChange(next);
+                    }}
+                    className="w-full px-4 py-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-[14.5px] cursor-pointer"
+                  >
+                    {SUPPORTED_LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.nativeName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[13px] font-medium text-[var(--ink-secondary)] mb-2">
+                    {bi('默认回复语言', 'Reply Language')}
+                  </label>
+                  <select
+                    value={replyLang}
+                    onChange={(e) => setReplyLang(e.target.value as ReplyLanguage)}
+                    className="w-full px-4 py-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-[14.5px] cursor-pointer"
+                  >
+                    <option value="auto">{bi('跟随提问语言', 'Match prompt')}</option>
+                    {SUPPORTED_LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.nativeName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* ========= STEP 2: 身份 ========= */}
+          {step === 1 && (
+            <div key="ob-1" className="space-y-8 animate-view-in">
               <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-tight leading-tight">
                 {bi('怎么称呼你？', 'How should we address you?')}
               </h1>
@@ -340,7 +410,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                   </label>
                   <div className="flex flex-wrap gap-2">
                     {ROLE_PRESETS.map((r) => {
-                      const label = uiLang === 'en-US' ? r.en : r.zh;
+                      const label = bi(r.zh, r.en);
                       const active = userRole === label;
                       return (
                         <button
@@ -366,53 +436,13 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                     className="w-full px-4 py-2.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--border-strong)] focus:outline-none text-[14px]"
                   />
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                  <div>
-                    <label className="block text-[13px] font-medium text-[var(--ink-secondary)] mb-2">
-                      {bi('界面语言', 'Interface')}
-                    </label>
-                    <select
-                      value={uiLang}
-                      onChange={(e) => {
-                        const next = e.target.value as UiLanguage;
-                        setUiLang(next);
-                        onUiLanguageChange(next);
-                      }}
-                      className="w-full px-4 py-2.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[13.5px]"
-                    >
-                      {SUPPORTED_LANGUAGES.map((l) => (
-                        <option key={l.code} value={l.code}>
-                          {l.nativeName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[13px] font-medium text-[var(--ink-secondary)] mb-2">
-                      {bi('默认回复语言', 'Reply Language')}
-                    </label>
-                    <select
-                      value={replyLang}
-                      onChange={(e) => setReplyLang(e.target.value as ReplyLanguage)}
-                      className="w-full px-4 py-2.5 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[13.5px]"
-                    >
-                      <option value="auto">{bi('跟随提问语言', 'Match prompt')}</option>
-                      {SUPPORTED_LANGUAGES.map((l) => (
-                        <option key={l.code} value={l.code}>
-                          {l.nativeName}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
               </div>
             </div>
           )}
 
-          {/* ========= STEP 2: 核心任务场景 ========= */}
-          {step === 1 && (
-            <div key="ob-1" className="space-y-8 animate-view-in">
+          {/* ========= STEP 3: 核心任务场景 ========= */}
+          {step === 2 && (
+            <div key="ob-2" className="space-y-8 animate-view-in">
               <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-tight leading-tight">
                 {bi('准备用 Shoken 做什么？', 'What will you work on?')}
               </h1>
@@ -468,9 +498,9 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             </div>
           )}
 
-          {/* ========= STEP 3: 全局指令 ========= */}
-          {step === 2 && (
-            <div key="ob-2" className="space-y-8 animate-view-in">
+          {/* ========= STEP 4: 全局指令 ========= */}
+          {step === 3 && (
+            <div key="ob-3" className="space-y-8 animate-view-in">
               <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-tight leading-tight">
                 {bi('全局指令与偏好', 'Global Instructions')}
               </h1>
@@ -573,9 +603,9 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
             </div>
           )}
 
-          {/* ========= STEP 4: 模型服务 ========= */}
-          {step === 3 && (
-            <div key="ob-3" className="space-y-7 animate-view-in">
+          {/* ========= STEP 5: 模型服务 ========= */}
+          {step === 4 && (
+            <div key="ob-4" className="space-y-7 animate-view-in">
               <h1 className="text-[28px] sm:text-[32px] font-semibold tracking-tight leading-tight">
                 {bi('连接你的模型服务', 'Connect a Model Provider')}
               </h1>
@@ -746,7 +776,7 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               {step > 0 && (
                 <button
                   type="button"
-                  onClick={() => setStep((s) => (s - 1) as 0 | 1 | 2 | 3)}
+                  onClick={() => setStep((s) => (s - 1) as 0 | 1 | 2 | 3 | 4)}
                   className="px-4 py-2.5 rounded-xl text-[13.5px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] inline-flex items-center gap-1.5 btn-press cursor-pointer"
                 >
                   <ArrowLeft className="w-4 h-4" /> {bi('上一步', 'Back')}
@@ -754,10 +784,10 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
               )}
             </div>
 
-            {step < 3 ? (
+            {step < 4 ? (
               <button
                 type="button"
-                onClick={() => setStep((s) => (s + 1) as 0 | 1 | 2 | 3)}
+                onClick={() => setStep((s) => (s + 1) as 0 | 1 | 2 | 3 | 4)}
                 className="px-6 py-2.5 rounded-xl text-[13.5px] font-medium bg-[var(--ink-primary)] text-[var(--bg-surface)] hover:opacity-90 inline-flex items-center gap-1.5 btn-press cursor-pointer"
               >
                 {bi('继续', 'Continue')} <ArrowRight className="w-4 h-4" />

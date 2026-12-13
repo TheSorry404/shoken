@@ -130,12 +130,13 @@ export const MemoryCortexPage: React.FC<{ onRefreshHealth: () => void }> = ({ on
           <div className="flex items-center justify-between flex-wrap gap-2">
             <span className="text-[14px] font-semibold">{bi('记忆召回准入模拟', 'Memory Gate Simulator')}</span>
             <label className="text-[12.5px] text-[var(--ink-secondary)] inline-flex items-center gap-2">
-              {bi('阈值', 'Threshold')} <span className="font-mono-tech font-medium">{threshold.toFixed(2)}</span>
+              {bi('阈值', 'Threshold')}{' '}
+              <span className="font-mono-tech font-medium">{Math.round(threshold * 100)}%</span>
               <input
                 type="range"
                 min={0.3}
                 max={0.85}
-                step={0.02}
+                step={0.01}
                 value={threshold}
                 onChange={(e) => {
                   const v = Number(e.target.value);
@@ -187,14 +188,15 @@ export const MemoryCortexPage: React.FC<{ onRefreshHealth: () => void }> = ({ on
                       className="font-mono-tech text-[11px] px-2 py-0.5 rounded-md font-medium"
                       style={{ background: bg, color }}
                     >
-                      {ev.verdict} · {ev.compositeScore}
+                      {ev.verdict} · {Math.round(ev.compositeScore * 100)}%
                     </span>
                     <span className="text-[11px] text-[var(--ink-muted)]">{tierLabel(ev.tier)}</span>
                   </div>
                   <div className="text-[13.5px] font-medium truncate">{ev.title}</div>
                   <div className="font-mono-tech text-[11px] text-[var(--ink-muted)]">
-                    {bi('相关', 'Rel')} {ev.breakdown.relevance} · {bi('新鲜', 'Fresh')} {ev.breakdown.freshness} ·{' '}
-                    {bi('信任', 'Trust')} {ev.breakdown.trust}
+                    {bi('相关', 'Rel')} {Math.round(ev.breakdown.relevance * 100)}% · {bi('新鲜', 'Fresh')}{' '}
+                    {Math.round(ev.breakdown.freshness * 100)}% · {bi('信任', 'Trust')}{' '}
+                    {Math.round(ev.breakdown.trust * 100)}%
                   </div>
                 </div>
               );

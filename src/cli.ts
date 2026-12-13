@@ -14,7 +14,7 @@ const program = new Command();
 program
   .name('shoken')
   .description('Shoken (所見) — Findings-First Deterministic Agent Harness CLI & Web Studio')
-  .version('0.2.1');
+  .version('0.3.1');
 
 function openBrowser(url: string): void {
   const platform = process.platform;
@@ -64,7 +64,7 @@ program
         const memCount = app.memory.listMemories().length;
 
         console.log('');
-        console.log('  SHOKEN (所見) // Findings-First Agent Harness Studio v0.2.1');
+        console.log('  SHOKEN (所見) // Findings-First Agent Harness Studio v0.3.1');
         console.log('  ────────────────────────────────────────────────────────────');
         console.log(`  Local Studio : ${localUrl}`);
         console.log(`  Cloud Shell  : ${cloudUrl}`);
@@ -276,6 +276,44 @@ program
         }
       }
       console.log('');
+    } finally {
+      app.close();
+    }
+  });
+
+program
+  .command('skills')
+  .description('List discovered Agent Skills (SKILL.md) or test hybrid skill retrieval')
+  .option('-s, --search <query>', 'Run hybrid skill retrieval against the skill library')
+  .action(async (opts: { search?: string }) => {
+    const app = await createShokenApp();
+    try {
+      if (opts.search) {
+        const matches = await app.skills.searchSkills(opts.search, { topK: 6 });
+        console.log(`\n[shoken skills] Query: "${opts.search}" (${matches.length} candidate(s))\n`);
+        for (const m of matches) {
+          console.log(
+            `  ${m.compositeScore.toFixed(3)}  ${m.skill.name.padEnd(30)} [${m.skill.source}] lex=${m.lexicalScore} vec=${m.vectorScore} trig=${m.triggerBoost}`
+          );
+          if (m.matchedSignals.length > 0) {
+            console.log(`         signals: ${m.matchedSignals.join(', ')}`);
+          }
+          console.log(`         ${m.skill.description}`);
+        }
+        console.log('');
+      } else {
+        const skills = app.skills.listSkills();
+        console.log(`\n[shoken skills] Discovered ${skills.length} skill(s)\n`);
+        for (const s of skills) {
+          const badge = s.enabled ? '●' : '○';
+          const pin = s.pinned ? ' [pinned]' : '';
+          const sec = s.securityStatus !== 'clean' ? ` [${s.securityStatus}]` : '';
+          const resCount = s.resources.length > 0 ? ` (${s.resources.length} L3 ref)` : '';
+          console.log(`  ${badge} ${s.name.padEnd(30)} [${s.source}]${pin}${sec}${resCount} ~${s.tokenCount} tok`);
+          console.log(`      ${s.description}`);
+        }
+        console.log('');
+      }
     } finally {
       app.close();
     }
