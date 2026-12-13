@@ -1,0 +1,12 @@
+node_modules/
+dist/
+web/node_modules/
+web/dist/
+.shoken/
+.stratum/
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local
+.DS_Store

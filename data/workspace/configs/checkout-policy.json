@@ -1,0 +1,16 @@
+{
+  "service": "checkout-api",
+  "slo": {
+    "p99_ms": 280,
+    "error_rate_max": 0.0015
+  },
+  "circuitBreaker": {
+    "failureThreshold": 0.25,
+    "halfOpenCooldownSeconds": 15,
+    "staleWhileRevalidate": false
+  },
+  "pool": {
+    "maxConnections": 120,
+    "warnThresholdPct": 85
+  }
+}

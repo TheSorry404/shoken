@@ -1,0 +1,61 @@
+{
+  "name": "shoken",
+  "version": "0.1.0",
+  "description": "Shoken (所見) — Findings-First Deterministic Agent Harness with Hybrid RAG, Verifier-Gated Memory, Native MCP, Layered Safety Judge, and Time-Travel Trajectory Forking",
+  "license": "MIT",
+  "homepage": "https://shoken.app",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TheSorry404/shoken.git"
+  },
+  "bugs": {
+    "url": "https://github.com/TheSorry404/shoken/issues"
+  },
+  "keywords": [
+    "ai-agent",
+    "agent-harness",
+    "mcp",
+    "rag",
+    "memory",
+    "llm",
+    "findings",
+    "typescript"
+  ],
+  "type": "module",
+  "bin": {
+    "shoken": "./dist/src/cli.js"
+  },
+  "files": [
+    "dist/src/**/*",
+    "web/dist/**/*",
+    "data/seed-docs/**/*",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build:core": "tsc -p tsconfig.json",
+    "build:web": "npm --prefix web run build",
+    "build": "npm run build:core && npm run build:web",
+    "prepublishOnly": "npm run build",
+    "dev:server": "tsx watch src/cli.ts web --no-open",
+    "dev:web": "npm --prefix web run dev",
+    "start": "node dist/src/cli.js web",
+    "shoken": "node dist/src/cli.js",
+    "typecheck": "tsc --noEmit -p tsconfig.json && npm --prefix web run typecheck",
+    "test": "npm run build:core && node --test dist/tests/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.8",
+    "commander": "^13.1.0",
+    "hono": "^4.7.4",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.10",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2"
+  }
+}
