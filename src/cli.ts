@@ -24,7 +24,7 @@ function openBrowser(url: string): void {
 }
 
 program
-  .command('web')
+  .command('web', { isDefault: true })
   .description('Start the Shoken Agent Harness engine and serve the Web Studio UI')
   .option('-p, --port <port>', 'Port to bind', process.env.SHOKEN_PORT || process.env.STRATUM_PORT || '4390')
   .option('-H, --host <host>', 'Host to bind', process.env.SHOKEN_HOST || process.env.STRATUM_HOST || '127.0.0.1')

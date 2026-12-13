@@ -8,11 +8,11 @@
 ### Run instantly via `npx`
 ```bash
 # Start local engine (http://127.0.0.1:4390)
-npx shoken web
+npx shoken
 
 # Or launch paired with the hosted HTTPS Cloud Shell (https://app.shoken.app)
 # Zero local certs, zero port numbers in the URL bar, 100% local data & keys
-npx shoken web --cloud
+npx shoken --cloud
 ```
 
 ### Run from source
