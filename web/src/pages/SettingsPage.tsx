@@ -52,7 +52,7 @@ function formatContextWindowShort(tokens: number): string {
     const m = tokens / (tokens === 1_048_576 || tokens === 2_097_152 ? 1_048_576 : 1_000_000);
     return `${Number(m.toFixed(1))}M`;
   }
-  if (tokens % 1024 === 0 && tokens >= 8192) {
+  if (tokens % 1024 === 0 && tokens % 1000 !== 0 && tokens >= 8192) {
     return `${tokens / 1024}K`;
   }
   if (tokens >= 1000) {
@@ -1159,14 +1159,6 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       <div>
                         <label className="block text-[12px] text-[var(--ink-secondary)] mb-1">
                           {bi('上下文窗口', 'Context Window')}
-                          {autoFilledCtxInfo && draftCtx === autoFilledCtxInfo.tokens && (
-                            <span className="ml-1.5 font-mono-tech text-[10.5px] text-[var(--accent-ok)]">
-                              {formatContextWindowShort(autoFilledCtxInfo.tokens)} ·{' '}
-                              {autoFilledCtxInfo.source === 'api'
-                                ? bi('接口实测', 'Live API')
-                                : bi('模型参考', 'Catalog')}
-                            </span>
-                          )}
                         </label>
                         <input
                           type="number"
@@ -1181,6 +1173,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           }}
                           className="w-full px-3 py-2 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] font-mono-tech text-[12.5px]"
                         />
+                        {autoFilledCtxInfo && draftCtx === autoFilledCtxInfo.tokens && (
+                          <div className="font-mono-tech text-[11px] text-[var(--accent-ok)] mt-1.5 truncate">
+                            {formatContextWindowShort(autoFilledCtxInfo.tokens)} ·{' '}
+                            {autoFilledCtxInfo.source === 'api'
+                              ? bi('接口实测', 'Live API')
+                              : bi('模型参考', 'Catalog')}
+                          </div>
+                        )}
                       </div>
 
                       <div>
