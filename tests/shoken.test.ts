@@ -1,12 +1,19 @@
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createShokenApp, type ShokenApp } from '../src/core/context.js';
 import { buildRuntimeClockBlock, formatLocalIso } from '../src/core/harness/clock.js';
+import {
+  extractModelMetadataFromObject,
+  extractOllamaShowContextWindow,
+  lookupCatalogModelMetadata,
+} from '../src/core/llm/model-metadata.js';
 import { scanUntrustedText } from '../src/core/policy/engine.js';
 import { resolveGitSkillRawUrls } from '../src/core/skills/manager.js';
+import { createHttpApp } from '../src/server/app.js';
 
 describe('Shoken Agent Harness End-to-End', () => {
   let app: ShokenApp;
@@ -1198,5 +1205,133 @@ describe('Shoken Agent Harness End-to-End', () => {
     assert.equal(discarded.ok, true);
     assert.equal(app.subagents.getRun(sub2.id)?.status, 'discarded');
     assert.equal(fs.existsSync(path.join(tmpWorkspace, sub2.diffs[0]!.path)), false);
+  });
+
+  it('auto-detects model context windows from OpenAI-compatible /models, vLLM, Ollama /api/show, and catalog fallback', async () => {
+    // 1. Unit checks across heterogeneous provider schemas
+    assert.equal(
+      extractModelMetadataFromObject({ id: 'openrouter/foo', context_length: 262144, max_completion_tokens: 32768 })
+        ?.contextWindow,
+      262144
+    );
+    assert.equal(extractModelMetadataFromObject({ id: 'vllm-qwen', max_model_len: 131072 })?.contextWindow, 131072);
+    assert.equal(
+      extractModelMetadataFromObject({ id: 'or-nested', top_provider: { context_length: 400000 } })?.contextWindow,
+      400000
+    );
+    assert.equal(
+      extractOllamaShowContextWindow({ model_info: { 'qwen2.context_length': 65536 } }),
+      65536
+    );
+    assert.equal(lookupCatalogModelMetadata('k3.1-pro')?.contextWindow, 1_000_000);
+    assert.equal(lookupCatalogModelMetadata('claude-sonnet-4-5')?.contextWindow, 200_000);
+    assert.equal(lookupCatalogModelMetadata('deepseek-reasoner')?.contextWindow, 131_072);
+
+    // 2. Live local HTTP mock OpenAI-compatible + Ollama server
+    const server = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+        let raw = '';
+        req.on('data', (c) => (raw += c));
+        req.on('end', () => {
+          const parsed = JSON.parse(raw || '{}') as { model?: string };
+          res.end(
+            JSON.stringify({
+              model: parsed.model || 'custom-256k-model',
+              choices: [{ message: { content: 'OK' } }],
+            })
+          );
+        });
+        return;
+      }
+      if (req.url === '/v1/models/custom-256k-model') {
+        res.end(JSON.stringify({ id: 'custom-256k-model', context_length: 262144, max_output_tokens: 32768 }));
+        return;
+      }
+      if (req.url === '/v1/models') {
+        res.end(
+          JSON.stringify({
+            data: [
+              { id: 'custom-256k-model', context_length: 262144, max_output_tokens: 32768 },
+              { id: 'vllm-served-model', max_model_len: 131072 },
+              { id: 'deepseek-reasoner' },
+            ],
+          })
+        );
+        return;
+      }
+      if (req.url === '/api/show' && req.method === 'POST') {
+        res.end(JSON.stringify({ model_info: { 'llama.context_length': 65536 } }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'not found' }));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}/v1`;
+    const httpApp = createHttpApp(app);
+
+    try {
+      // Case A: /api/providers/test probes live /models/<id> -> 262144 (source='api')
+      const testRes1 = await httpApp.request('/api/providers/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          protocol: 'openai',
+          apiBase: base,
+          apiKey: '',
+          model: 'custom-256k-model',
+        }),
+      });
+      assert.equal(testRes1.status, 200);
+      const data1 = (await testRes1.json()) as {
+        ok: boolean;
+        contextWindow?: number;
+        contextWindowSource?: string;
+        maxOutputTokens?: number;
+      };
+      assert.equal(data1.ok, true);
+      assert.equal(data1.contextWindow, 262144);
+      assert.equal(data1.contextWindowSource, 'api');
+      assert.equal(data1.maxOutputTokens, 32768);
+
+      // Case B: Ollama /api/show fallback for local model absent from /models
+      const testRes2 = await httpApp.request('/api/providers/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          protocol: 'openai',
+          apiBase: base,
+          apiKey: '',
+          model: 'local-ollama-llama',
+        }),
+      });
+      const data2 = (await testRes2.json()) as { ok: boolean; contextWindow?: number; contextWindowSource?: string };
+      assert.equal(data2.ok, true);
+      assert.equal(data2.contextWindow, 65536);
+      assert.equal(data2.contextWindowSource, 'api');
+
+      // Case C: /api/providers/models enriches both live API metadata & catalog fallback
+      const modelsRes = await httpApp.request('/api/providers/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ protocol: 'openai', apiBase: base, apiKey: '' }),
+      });
+      assert.equal(modelsRes.status, 200);
+      const modelsData = (await modelsRes.json()) as {
+        models: string[];
+        modelMeta: Record<string, { contextWindow?: number; source: string }>;
+      };
+      assert.equal(modelsData.modelMeta['custom-256k-model']?.contextWindow, 262144);
+      assert.equal(modelsData.modelMeta['custom-256k-model']?.source, 'api');
+      assert.equal(modelsData.modelMeta['vllm-served-model']?.contextWindow, 131072);
+      assert.equal(modelsData.modelMeta['vllm-served-model']?.source, 'api');
+      assert.equal(modelsData.modelMeta['deepseek-reasoner']?.contextWindow, 131072);
+      assert.equal(modelsData.modelMeta['deepseek-reasoner']?.source, 'catalog');
+    } finally {
+      server.close();
+    }
   });
 });

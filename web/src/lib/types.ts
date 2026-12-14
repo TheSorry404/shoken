@@ -668,10 +668,19 @@ export interface SavedProviderProfile {
   updatedAt: string;
 }
 
+export interface ModelContextMetadata {
+  contextWindow?: number;
+  maxOutputTokens?: number;
+  source: 'api' | 'catalog';
+}
+
 export interface ProviderTestResult {
   ok: boolean;
   latencyMs: number;
   model?: string;
   message?: string;
   error?: string;
+  contextWindow?: number;
+  contextWindowSource?: 'api' | 'catalog';
+  maxOutputTokens?: number;
 }

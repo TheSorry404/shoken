@@ -669,4 +669,7 @@ export const KO_KR_LOCALE: Record<string, string> = {
   "{count} file diff(s)": "파일 변경 {count}건",
   "Apply Diff": "변경 적용",
   "Discard": "폐기",
+  "Auto-filled context window: {short} ({tokens} tokens · {src})": "컨텍스트 창 자동 입력됨: {short} ({tokens} tokens · {src})",
+  "Live API": "API 실측",
+  "Catalog": "모델 참조",
 };

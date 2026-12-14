@@ -669,4 +669,7 @@ export const ES_ES_LOCALE: Record<string, string> = {
   "{count} file diff(s)": "{count} archivo(s) cambiado(s)",
   "Apply Diff": "Aplicar cambios",
   "Discard": "Descartar",
+  "Auto-filled context window: {short} ({tokens} tokens · {src})": "Ventana de contexto detectada: {short} ({tokens} tokens · {src})",
+  "Live API": "API en vivo",
+  "Catalog": "Catálogo",
 };

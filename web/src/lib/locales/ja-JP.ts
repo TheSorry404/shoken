@@ -669,4 +669,7 @@ export const JA_JP_LOCALE: Record<string, string> = {
   "{count} file diff(s)": "{count} 件のファイル変更",
   "Apply Diff": "差分を適用",
   "Discard": "破棄",
+  "Auto-filled context window: {short} ({tokens} tokens · {src})": "コンテキスト長を自動反映：{short}（{tokens} tokens · {src}）",
+  "Live API": "API 取得",
+  "Catalog": "モデル参照",
 };

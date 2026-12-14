@@ -671,4 +671,7 @@ export const ZH_TW_LOCALE: Record<string, string> = {
   '{count} file diff(s)': '{count} 個檔案變更',
   'Apply Diff': '採納合併',
   'Discard': '丟棄',
+  'Auto-filled context window: {short} ({tokens} tokens · {src})': '已自動同步上下文視窗：{short}（{tokens} tokens · {src}）',
+  'Live API': '介面實測',
+  'Catalog': '模型參考',
 };

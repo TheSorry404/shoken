@@ -15,6 +15,7 @@ import type {
   MemoryEntry,
   MemoryGateEvaluation,
   MemoryTier,
+  ModelContextMetadata,
   PolicyAction,
   PolicyRule,
   ProviderTestResult,
@@ -510,7 +511,7 @@ export const api = {
     apiBase: string;
     apiKey: string;
   }) =>
-    request<{ models: string[] }>('/api/providers/models', {
+    request<{ models: string[]; modelMeta?: Record<string, ModelContextMetadata> }>('/api/providers/models', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

@@ -6,6 +6,12 @@ import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import { CreateRunInputSchema, ForkRunInputSchema } from '../core/types.js';
 import type { ShokenApp } from '../core/context.js';
+import {
+  extractModelMetadataFromObject,
+  lookupCatalogModelMetadata,
+  probeModelContextMetadata,
+  type ModelContextMetadata,
+} from '../core/llm/model-metadata.js';
 
 export interface HttpAppOptions {
   pairingToken?: string;
@@ -176,7 +182,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     const mcpStatuses = app.mcp.listStatuses();
     return c.json({
       status: 'ok',
-      version: '0.3.1',
+      version: '0.4.0',
       provider: cfg.provider,
       model: cfg.model,
       stats: {
@@ -995,6 +1001,9 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
         latencyMs: Math.max(1, Math.round(performance.now() - start)),
         model: body.model || 'shoken-demo-v1',
         message: '离线推理引擎运行正常（已就绪）',
+        contextWindow: 128_000,
+        contextWindowSource: 'catalog' as const,
+        maxOutputTokens: 8_192,
       });
     }
 
@@ -1034,11 +1043,22 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
           });
         }
         const data = (await res.json()) as { model?: string; content?: Array<{ text?: string }> };
+        const resolvedModel = data.model || body.model || 'claude-sonnet-5-5';
+        const meta = await probeModelContextMetadata({
+          protocol: 'anthropic',
+          apiBase: base,
+          apiKey: effectiveKey,
+          model: resolvedModel,
+        });
         return c.json({
           ok: true,
           latencyMs,
-          model: data.model || body.model,
+          model: resolvedModel,
           message: `连接成功 · 响应: "${(data.content?.[0]?.text || 'OK').trim().slice(0, 40)}"`,
+          ...(meta?.contextWindow
+            ? { contextWindow: meta.contextWindow, contextWindowSource: meta.source }
+            : {}),
+          ...(meta?.maxOutputTokens ? { maxOutputTokens: meta.maxOutputTokens } : {}),
         });
       }
 
@@ -1089,12 +1109,23 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
         model?: string;
         choices?: Array<{ message?: { content?: string } }>;
       };
+      const resolvedModel = data.model || body.model;
       const preview = (data.choices?.[0]?.message?.content || 'OK').trim().slice(0, 40);
+      const meta = await probeModelContextMetadata({
+        protocol: 'openai',
+        apiBase: base,
+        apiKey: effectiveKey,
+        model: resolvedModel,
+      });
       return c.json({
         ok: true,
         latencyMs,
-        model: data.model || body.model,
+        model: resolvedModel,
         message: `连接成功 · 响应: "${preview}"`,
+        ...(meta?.contextWindow
+          ? { contextWindow: meta.contextWindow, contextWindowSource: meta.source }
+          : {}),
+        ...(meta?.maxOutputTokens ? { maxOutputTokens: meta.maxOutputTokens } : {}),
       });
     } catch (err) {
       const latencyMs = Math.round(performance.now() - start);
@@ -1118,7 +1149,12 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
       .parse(await c.req.json());
 
     if (body.protocol === 'demo') {
-      return c.json({ models: ['shoken-demo-v1'] });
+      return c.json({
+        models: ['shoken-demo-v1'],
+        modelMeta: {
+          'shoken-demo-v1': { contextWindow: 128_000, maxOutputTokens: 8_192, source: 'catalog' as const },
+        },
+      });
     }
 
     const effectiveKey = resolveEffectiveKey(app, body.apiKey, body.presetId);
@@ -1142,14 +1178,30 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
       return c.json({ error: `拉取模型列表失败 (${res.status}): ${txt.slice(0, 180)}` }, 400);
     }
     const payload = (await res.json()) as {
-      data?: Array<{ id?: string }>;
-      models?: Array<{ id?: string; name?: string }>;
+      data?: Array<Record<string, unknown>>;
+      models?: Array<Record<string, unknown>>;
     };
-    const ids = (payload.data ?? payload.models ?? [])
-      .map((m) => ('id' in m && m.id ? m.id : 'name' in m && m.name ? m.name : ''))
-      .filter(Boolean)
-      .slice(0, 120);
-    return c.json({ models: Array.from(new Set(ids)) });
+    const rawItems = (payload.data ?? payload.models ?? []).slice(0, 120);
+    const seen = new Set<string>();
+    const ids: string[] = [];
+    const modelMeta: Record<string, ModelContextMetadata> = {};
+
+    for (const item of rawItems) {
+      const id = String(item.id ?? item.name ?? '').trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      ids.push(id);
+      const apiMeta = extractModelMetadataFromObject(item);
+      if (apiMeta?.contextWindow) {
+        modelMeta[id] = apiMeta;
+      } else {
+        const catMeta = lookupCatalogModelMetadata(id);
+        if (catMeta?.contextWindow) {
+          modelMeta[id] = catMeta;
+        }
+      }
+    }
+    return c.json({ models: ids, modelMeta });
   });
 
   // ---- Agent Skills (SKILL.md Progressive Disclosure & Mid-Reasoning Retrieval) ----

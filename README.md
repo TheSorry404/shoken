@@ -94,12 +94,13 @@ CLI (`shoken web [--cloud | --tls-cert --tls-key] | run | eval | ingest | mcp`)
 - [x] **Memory Conflict Resolution & Provenance Diff UI**: Surfaces contradicting active memory entries side-by-side in Memory Cortex with one-click **Keep A**, **Keep B**, **Merge**, or **Dismiss** resolution.
 - [x] **Skill File Watcher & One-Click Git/Registry Import**: Debounced live `fs.watch` hot-reload across registered local skill directories plus HTTPS GitHub repo/tree/blob `SKILL.md` importer with SSRF protection and OWASP LLM01 scanning.
 - [x] **Cross-Session Sub-Agent Workspace Isolation**: Spawn scoped workers in filesystem-isolated copies of the workspace (`shoken__spawn_subagent` or UI drawer), inspect line-by-line unified diffs, and explicitly **Apply** or **Discard** before touching the main workspace.
+- [x] **Automatic Model Context Window Discovery**: Testing a provider connection or fetching live `/models` automatically probes the model's context window (supporting OpenAI-compatible `context_length`, vLLM `max_model_len`, OpenRouter `top_provider`, Ollama `/api/show`, and curated catalog fallback) and auto-fills the per-provider budget.
 
 ## Verification & Testing
 
 ```bash
 npm run typecheck   # Strict TypeScript check across backend + frontend
-npm test            # 28 end-to-end integration tests (MCP, Hybrid RAG, Memory Atomizer & Conflicts, HITL, Safety Judge, Multi-Skill Pinning, Client Telemetry, Sub-Agent Sandboxes, PNA/CORS, Forking, Eval 8/8)
+npm test            # 29 end-to-end integration tests (MCP, Hybrid RAG, Memory Atomizer & Conflicts, HITL, Safety Judge, Multi-Skill Pinning, Client Telemetry, Context-Window Probing, Sub-Agent Sandboxes, PNA/CORS, Forking, Eval 8/8)
 ```
 
 ## Tech Stack

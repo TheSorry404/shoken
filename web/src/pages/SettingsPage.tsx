@@ -36,6 +36,7 @@ import { MemoryCortexPage } from './MemoryCortexPage';
 import { EvalDiffPage } from './EvalDiffPage';
 import type {
   InstructionFile,
+  ModelContextMetadata,
   ProviderTestResult,
   ProviderType,
   ReplyLanguage,
@@ -45,6 +46,20 @@ import type {
   VectorBackendType,
   VectorStoreHealth,
 } from '../lib/types';
+
+function formatContextWindowShort(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    const m = tokens / (tokens === 1_048_576 || tokens === 2_097_152 ? 1_048_576 : 1_000_000);
+    return `${Number(m.toFixed(1))}M`;
+  }
+  if (tokens % 1024 === 0 && tokens >= 8192) {
+    return `${tokens / 1024}K`;
+  }
+  if (tokens >= 1000) {
+    return `${Math.round(tokens / 1000)}K`;
+  }
+  return String(tokens);
+}
 
 export type SettingsNavShortcut =
   | { kind: 'general'; sub: 'profile' | 'language' | 'runtime' | 'instructions' }
@@ -126,6 +141,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<ProviderTestResult | null>(null);
   const [fetchedModels, setFetchedModels] = useState<Record<string, string[]>>({});
+  const [fetchedModelMeta, setFetchedModelMeta] = useState<
+    Record<string, Record<string, ModelContextMetadata>>
+  >({});
+  const [autoFilledCtxInfo, setAutoFilledCtxInfo] = useState<{
+    tokens: number;
+    source: 'api' | 'catalog';
+  } | null>(null);
   const [syncingModels, setSyncingModels] = useState(false);
   const [syncingTitleModels, setSyncingTitleModels] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
@@ -165,6 +187,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     setSection('providers');
     setEditingProviderId(id);
     setTestResult(null);
+    setAutoFilledCtxInfo(null);
     setSyncMessage(null);
     setShowKey(false);
 
@@ -336,6 +359,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (testing || !editingProviderId) return;
     setTesting(true);
     setTestResult(null);
+    setAutoFilledCtxInfo(null);
     try {
       const res = await api.testProviderConnection({
         presetId: editingProviderId,
@@ -345,6 +369,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         model: draftModel,
       });
       setTestResult(res);
+      if (res.ok && res.contextWindow) {
+        const clamped = Math.max(4096, Math.min(2_000_000, Math.round(res.contextWindow)));
+        setDraftCtx(clamped);
+        setAutoFilledCtxInfo({
+          tokens: clamped,
+          source: res.contextWindowSource ?? 'api',
+        });
+      }
     } catch (err) {
       setTestResult({
         ok: false,
@@ -369,6 +401,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       });
       if (res.models.length > 0) {
         setFetchedModels((prev) => ({ ...prev, [editingProviderId]: res.models }));
+        if (res.modelMeta) {
+          setFetchedModelMeta((prev) => ({ ...prev, [editingProviderId]: res.modelMeta! }));
+          const activeMeta = res.modelMeta[draftModel];
+          if (activeMeta?.contextWindow) {
+            const clamped = Math.max(4096, Math.min(2_000_000, Math.round(activeMeta.contextWindow)));
+            setDraftCtx(clamped);
+            setAutoFilledCtxInfo({ tokens: clamped, source: activeMeta.source });
+          }
+        }
         setSyncMessage(tf('已同步 {count} 个模型', 'Synced {count} models', { count: res.models.length }));
       } else {
         setSyncMessage(bi('模型列表为空', 'Empty model list'));
@@ -907,6 +948,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           ? `${bi('连接成功', 'Connected')} (${testResult.latencyMs}ms)`
                           : `${bi('连接失败', 'Connection failed')}${testResult.latencyMs > 0 ? ` (${testResult.latencyMs}ms)` : ''}`}
                       </div>
+                      {testResult.ok && testResult.contextWindow && (
+                        <div className="font-mono-tech text-[12px] opacity-90 mt-0.5">
+                          {tf(
+                            '已自动同步上下文窗口：{short}（{tokens} tokens · {src}）',
+                            'Auto-filled context window: {short} ({tokens} tokens · {src})',
+                            {
+                              short: formatContextWindowShort(testResult.contextWindow),
+                              tokens: testResult.contextWindow.toLocaleString(),
+                              src:
+                                testResult.contextWindowSource === 'api'
+                                  ? bi('接口实测', 'Live API')
+                                  : bi('模型参考', 'Catalog'),
+                            }
+                          )}
+                        </div>
+                      )}
                       {testResult.error && (
                         <div className="font-mono-tech text-[12px] break-all opacity-90 mt-0.5">{testResult.error}</div>
                       )}
@@ -1010,20 +1067,35 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
                     {modelChoices.length > 0 && (
                       <div className="flex flex-wrap gap-1.5 pt-0.5 max-h-32 overflow-y-auto">
-                        {modelChoices.map((m) => (
-                          <button
-                            key={m}
-                            type="button"
-                            onClick={() => setDraftModel(m)}
-                            className={`font-mono-tech text-[12px] px-2.5 py-1 rounded-lg border transition cursor-pointer ${
-                              draftModel === m
-                                ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] font-medium'
-                                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-                            }`}
-                          >
-                            {m}
-                          </button>
-                        ))}
+                        {modelChoices.map((m) => {
+                          const meta = editingProviderId ? fetchedModelMeta[editingProviderId]?.[m] : undefined;
+                          return (
+                            <button
+                              key={m}
+                              type="button"
+                              onClick={() => {
+                                setDraftModel(m);
+                                if (meta?.contextWindow) {
+                                  const clamped = Math.max(4096, Math.min(2_000_000, Math.round(meta.contextWindow)));
+                                  setDraftCtx(clamped);
+                                  setAutoFilledCtxInfo({ tokens: clamped, source: meta.source });
+                                }
+                              }}
+                              className={`font-mono-tech text-[12px] px-2.5 py-1 rounded-lg border transition cursor-pointer inline-flex items-center gap-1.5 ${
+                                draftModel === m
+                                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] font-medium'
+                                  : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                              }`}
+                            >
+                              <span>{m}</span>
+                              {meta?.contextWindow && (
+                                <span className="text-[10px] opacity-65">
+                                  {formatContextWindowShort(meta.contextWindow)}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1087,6 +1159,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       <div>
                         <label className="block text-[12px] text-[var(--ink-secondary)] mb-1">
                           {bi('上下文窗口', 'Context Window')}
+                          {autoFilledCtxInfo && draftCtx === autoFilledCtxInfo.tokens && (
+                            <span className="ml-1.5 font-mono-tech text-[10.5px] text-[var(--accent-ok)]">
+                              {formatContextWindowShort(autoFilledCtxInfo.tokens)} ·{' '}
+                              {autoFilledCtxInfo.source === 'api'
+                                ? bi('接口实测', 'Live API')
+                                : bi('模型参考', 'Catalog')}
+                            </span>
+                          )}
                         </label>
                         <input
                           type="number"
@@ -1095,9 +1175,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           step={4096}
                           placeholder={`${settings.maxContextTokens}`}
                           value={draftCtx ?? ''}
-                          onChange={(e) =>
-                            setDraftCtx(e.target.value === '' ? null : Math.max(4096, Number(e.target.value) || 128000))
-                          }
+                          onChange={(e) => {
+                            setAutoFilledCtxInfo(null);
+                            setDraftCtx(e.target.value === '' ? null : Math.max(4096, Number(e.target.value) || 128000));
+                          }}
                           className="w-full px-3 py-2 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] font-mono-tech text-[12.5px]"
                         />
                       </div>
