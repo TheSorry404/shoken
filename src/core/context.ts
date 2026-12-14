@@ -13,6 +13,7 @@ import { McpHub } from './mcp/client.js';
 import { ToolAutoNamer } from './mcp/tool-namer.js';
 import { SkillManager } from './skills/manager.js';
 import { SkillAutoNamer } from './skills/skill-namer.js';
+import { CustomToolManager } from './tools/custom-tools.js';
 import { ArtifactStore } from './harness/artifacts.js';
 import { ResearchLedgerManager } from './harness/ledger.js';
 import { TaskPlanner } from './harness/planner.js';
@@ -45,6 +46,7 @@ export interface ShokenApp {
   toolNamer: ToolAutoNamer;
   skills: SkillManager;
   skillNamer: SkillAutoNamer;
+  customTools: CustomToolManager;
   artifacts: ArtifactStore;
   ledger: ResearchLedgerManager;
   planner: TaskPlanner;
@@ -181,7 +183,7 @@ export async function createShokenApp(options: {
   const defaults = getDefaultProviderConfig();
 
   const getProviderConfig = (): ProviderConfig => db.getProviderConfig(defaults);
-  const mcp = new McpHub(db, workspaceDir, () => buildChildProxyEnv(getProviderConfig()));
+  const mcp = new McpHub(db, workspaceDir, () => buildChildProxyEnv(getProviderConfig()), dataDir);
 
   // Apply persisted/default network proxy routing immediately at startup
   applyGlobalNetworkProxy(getProviderConfig());
@@ -220,10 +222,15 @@ export async function createShokenApp(options: {
   const workspaceJs = path.join(rootDir, 'dist', 'src', 'core', 'mcp', 'servers', 'workspace-server.js');
   const opsJs = path.join(rootDir, 'dist', 'src', 'core', 'mcp', 'servers', 'ops-knowledge-server.js');
   const researchJs = path.join(rootDir, 'dist', 'src', 'core', 'mcp', 'servers', 'research-server.js');
+  const terminalJs = path.join(rootDir, 'dist', 'src', 'core', 'mcp', 'servers', 'terminal-server.js');
+  const customToolsJs = path.join(rootDir, 'dist', 'src', 'core', 'mcp', 'servers', 'custom-tools-server.js');
+  const customTools = new CustomToolManager(dataDir, workspaceDir);
   mcp.ensureBuiltinServers({
     workspaceScript: workspaceJs,
     opsScript: opsJs,
     researchScript: researchJs,
+    terminalScript: terminalJs,
+    customToolsScript: customToolsJs,
   });
 
   const artifacts = new ArtifactStore(dataDir);
@@ -257,7 +264,8 @@ export async function createShokenApp(options: {
     planner,
     proceedings,
     skills,
-    subagents
+    subagents,
+    customTools
   );
   const evalRunner = new EvalRunner(db, runtime, getProviderConfig, workspaceDir, ledger, proceedings);
 
@@ -288,6 +296,7 @@ export async function createShokenApp(options: {
     toolNamer,
     skills,
     skillNamer,
+    customTools,
     artifacts,
     ledger,
     planner,

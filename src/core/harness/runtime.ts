@@ -26,6 +26,7 @@ import type { HybridRagEngine } from '../rag/retriever.js';
 import type { MemoryManager } from '../memory/manager.js';
 import type { McpHub } from '../mcp/client.js';
 import type { SkillManager } from '../skills/manager.js';
+import type { CustomToolManager } from '../tools/custom-tools.js';
 import { PolicyEngine, scanUntrustedText } from '../policy/engine.js';
 import { evaluateActionSafety, type PriorApprovedAction } from '../policy/safety-judge.js';
 import { estimateTokens, sha256 } from '../rag/chunker.js';
@@ -330,6 +331,151 @@ const NATIVE_SPAWN_SUBAGENT_TOOL: McpToolSchema = {
   },
 };
 
+const NATIVE_UPSERT_SKILL_TOOL: McpToolSchema = {
+  name: 'upsert_skill',
+  qualifiedName: 'shoken__upsert_skill',
+  serverId: 'shoken',
+  serverName: 'Shoken Harness Kernel',
+  description:
+    'Create a new reusable Agent Skill (SKILL.md + optional Level-3 bundled scripts/references) or update an existing non-builtin skill. Saved to disk, scanned by OWASP LLM01 guard, and immediately indexed for future sessions.',
+  riskTier: 'write',
+  inputSchema: {
+    type: 'object',
+    required: ['name', 'description', 'body'],
+    properties: {
+      name: {
+        type: 'string',
+        description: 'Lowercase kebab-case skill slug (e.g. latex-paper-check, pytorch-experiment-runner)',
+      },
+      description: {
+        type: 'string',
+        description: 'Concise description of what this skill does and when it should trigger',
+      },
+      body: {
+        type: 'string',
+        description: 'Full Markdown workflow instructions, checklists, and guardrails',
+      },
+      triggers: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional trigger keywords/phrases for automatic mid-reasoning discovery',
+      },
+      tags: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional categorization tags',
+      },
+      allowed_tools: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional recommended tool names',
+      },
+      resources: {
+        type: 'array',
+        description: 'Optional Level-3 bundled files written inside the skill directory (e.g. scripts/check.py, references/guide.md)',
+        items: {
+          type: 'object',
+          required: ['relative_path', 'content'],
+          properties: {
+            relative_path: { type: 'string', description: 'Relative path such as references/checklist.md or scripts/eval.py' },
+            content: { type: 'string', description: 'File contents' },
+            kind: { type: 'string', enum: ['reference', 'script', 'asset', 'doc'] },
+          },
+        },
+      },
+      pinned: { type: 'boolean', description: 'Pin skill to auto-load every turn (default false)' },
+    },
+  },
+};
+
+const NATIVE_DELETE_SKILL_TOOL: McpToolSchema = {
+  name: 'delete_skill',
+  qualifiedName: 'shoken__delete_skill',
+  serverId: 'shoken',
+  serverName: 'Shoken Harness Kernel',
+  description: 'Delete a user-created or agent-created skill by slug name (built-in skills are protected).',
+  riskTier: 'write',
+  inputSchema: {
+    type: 'object',
+    required: ['name'],
+    properties: {
+      name: { type: 'string', description: 'Exact skill slug name to delete' },
+    },
+  },
+};
+
+const NATIVE_FORGE_TOOL: McpToolSchema = {
+  name: 'forge_tool',
+  qualifiedName: 'shoken__forge_tool',
+  serverId: 'shoken',
+  serverName: 'Shoken Harness Kernel',
+  description:
+    'Create or modify a persistent custom runnable tool (Python, Node ESM, or Shell) that is immediately hot-registered as MCP tool `custom__<name>` for use on the very next turn. For Python define `def run(args: dict): ...` (or read stdin/SHOKEN_TOOL_ARGS); for Node export `export default async function run(args) { ... }`.',
+  riskTier: 'exec',
+  inputSchema: {
+    type: 'object',
+    required: ['name', 'description', 'runtime', 'code'],
+    properties: {
+      name: {
+        type: 'string',
+        description: 'Lowercase tool slug (e.g. parse_metrics_csv, plot_ablation_chart) — becomes custom__<name>',
+      },
+      description: { type: 'string', description: 'Clear description of what the tool does and its return format' },
+      runtime: { type: 'string', enum: ['python', 'node', 'shell'], description: 'Execution runtime' },
+      code: { type: 'string', description: 'Full source code of the tool handler' },
+      input_schema: {
+        type: 'object',
+        description: 'JSON Schema object describing the tool parameters (type: "object", properties: {...}, required: [...])',
+      },
+      risk_tier: {
+        type: 'string',
+        enum: ['read', 'write', 'external', 'exec'],
+        description: 'Requested risk tier (enforced against static safety floor)',
+      },
+      timeout_seconds: { type: 'number', description: 'Execution timeout in seconds (2..300, default 60)' },
+    },
+  },
+};
+
+const NATIVE_LIST_CUSTOM_TOOLS: McpToolSchema = {
+  name: 'list_custom_tools',
+  qualifiedName: 'shoken__list_custom_tools',
+  serverId: 'shoken',
+  serverName: 'Shoken Harness Kernel',
+  description:
+    'List all forged custom tools (or inspect one tool by name) including full source code, runtime, risk tier, and input schema so you can debug or update them.',
+  riskTier: 'read',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: 'Optional tool name (with or without custom__ prefix) to inspect in detail' },
+    },
+  },
+};
+
+const NATIVE_DELETE_CUSTOM_TOOL: McpToolSchema = {
+  name: 'delete_custom_tool',
+  qualifiedName: 'shoken__delete_custom_tool',
+  serverId: 'shoken',
+  serverName: 'Shoken Harness Kernel',
+  description: 'Delete a forged custom tool by name and immediately unload it from the `custom` MCP server.',
+  riskTier: 'write',
+  inputSchema: {
+    type: 'object',
+    required: ['name'],
+    properties: {
+      name: { type: 'string', description: 'Tool name (with or without custom__ prefix)' },
+    },
+  },
+};
+
+const GUARDED_NATIVE_TOOLS: Record<string, McpToolSchema> = {
+  shoken__upsert_skill: NATIVE_UPSERT_SKILL_TOOL,
+  shoken__delete_skill: NATIVE_DELETE_SKILL_TOOL,
+  shoken__forge_tool: NATIVE_FORGE_TOOL,
+  shoken__delete_custom_tool: NATIVE_DELETE_CUSTOM_TOOL,
+};
+
 export class HarnessRuntime {
   private readonly events = new EventEmitter();
   private readonly pendingApprovals = new Map<string, (res: ApprovalResolution) => void>();
@@ -376,7 +522,8 @@ export class HarnessRuntime {
     private readonly planner?: TaskPlanner,
     private readonly proceedings?: FindingsProceedingsEngine,
     private readonly skills?: SkillManager,
-    private readonly subagents?: SubagentWorkspaceManager
+    private readonly subagents?: SubagentWorkspaceManager,
+    private readonly customTools?: CustomToolManager
   ) {
     this.events.setMaxListeners(100);
   }
@@ -517,7 +664,8 @@ export class HarnessRuntime {
     args: Record<string, unknown>,
     approvalSource: PriorApprovedAction['approvalSource']
   ): PriorApprovedAction {
-    const targetRaw = args.path ?? args.filepath ?? args.file ?? args.url ?? args.mainDocument;
+    const targetRaw =
+      args.path ?? args.filepath ?? args.file ?? args.script_path ?? args.name ?? args.url ?? args.mainDocument;
     const target = typeof targetRaw === 'string' && targetRaw.trim() ? targetRaw.trim() : undefined;
 
     let summary: string;
@@ -525,6 +673,12 @@ export class HarnessRuntime {
       const oldPreview = scanUntrustedText(args.oldString).sanitizedText.replace(/\s+/g, ' ').slice(0, 90);
       const newPreview = scanUntrustedText(args.newString).sanitizedText.replace(/\s+/g, ' ').slice(0, 140);
       summary = `replaced "${oldPreview}${args.oldString.length > 90 ? '...' : ''}" -> "${newPreview}${args.newString.length > 140 ? '...' : ''}"`;
+    } else if (typeof args.command === 'string') {
+      const cmdPreview = scanUntrustedText(args.command).sanitizedText.replace(/\s+/g, ' ').slice(0, 150);
+      summary = `ran command "${cmdPreview}${args.command.length > 150 ? '...' : ''}"${typeof args.cwd === 'string' ? ` in ${args.cwd}` : ''}`;
+    } else if (typeof args.code === 'string') {
+      const codePreview = scanUntrustedText(args.code).sanitizedText.replace(/\s+/g, ' ').slice(0, 120);
+      summary = `executed/forged ${args.code.length} chars of code (head: "${codePreview}${args.code.length > 120 ? '...' : ''}")`;
     } else if (typeof args.content === 'string') {
       const head = scanUntrustedText(args.content).sanitizedText.replace(/\s+/g, ' ').slice(0, 120);
       summary = `wrote ${args.content.length} chars (head: "${head}${args.content.length > 120 ? '...' : ''}")`;
@@ -1086,6 +1240,8 @@ export class HarnessRuntime {
       `9. Progressive Skill Disclosure: Use shoken__skill_search, shoken__load_skill, and shoken__read_skill_resource whenever the task or a mid-reasoning tool observation reveals a specialized workflow or matches a <skill_hint>.`,
       `10. Temporal Awareness: Treat <current_time> in the turn context as the authoritative current local date, time, weekday, timezone, and UTC timestamp; never assume your training cutoff date is today.`,
       `11. Client Environment Telemetry: When <client_environment> is present in the turn context, use its browser, viewport, theme, locale, connectivity, and recent client diagnostics to inform troubleshooting and environment-aware answers.`,
+      `12. Terminal & Python Execution: You have real host execution tools under \`terminal\` — call \`terminal__env_info\` to inspect Python/Conda/Node/GPU, prefer \`terminal__python_exec\` for Python snippets/experiment scripts (UTF-8 safe), use \`terminal__shell_exec\` for CLI/build/test commands, and pass \`background: true\` + \`terminal__process_status\` / \`terminal__process_stop\` for long-running jobs.`,
+      `13. Self-Evolution (Skills & Custom Tools): When asked to codify a reusable workflow or build a new tool, use \`shoken__upsert_skill\` / \`shoken__delete_skill\` to author open-standard SKILL.md workflows, and \`shoken__forge_tool\` / \`shoken__list_custom_tools\` / \`shoken__delete_custom_tool\` to create, inspect, and hot-reload persistent Python/Node/Shell tools exposed as \`custom__<name>\`.`,
       profileLines.length > 0 ? `\n## Operator Profile\n${profileLines.join('\n')}` : '',
       filesDirective ? `\n## Global Instruction Files\n${filesDirective}` : '',
       cfg.customSystemPrompt?.trim() ? `\n## Operator Custom Instructions\n${cfg.customSystemPrompt.trim()}` : '',
@@ -1534,7 +1690,16 @@ export class HarnessRuntime {
       NATIVE_READ_ARTIFACT_TOOL,
       NATIVE_SEARCH_ARTIFACT_TOOL,
       ...(this.skills
-        ? [NATIVE_SKILL_SEARCH_TOOL, NATIVE_LOAD_SKILL_TOOL, NATIVE_READ_SKILL_RESOURCE_TOOL]
+        ? [
+            NATIVE_SKILL_SEARCH_TOOL,
+            NATIVE_LOAD_SKILL_TOOL,
+            NATIVE_READ_SKILL_RESOURCE_TOOL,
+            NATIVE_UPSERT_SKILL_TOOL,
+            NATIVE_DELETE_SKILL_TOOL,
+          ]
+        : []),
+      ...(this.customTools
+        ? [NATIVE_FORGE_TOOL, NATIVE_LIST_CUSTOM_TOOLS, NATIVE_DELETE_CUSTOM_TOOL]
         : []),
       ...(this.planner ? [NATIVE_UPDATE_PLAN_TOOL] : []),
       ...(this.ledger ? [NATIVE_LEDGER_UPSERT_TOOL, NATIVE_LEDGER_QUERY_TOOL] : []),
@@ -1593,6 +1758,184 @@ export class HarnessRuntime {
       null,
       2
     );
+  }
+
+  private findGuardedNativeTool(qualifiedName: string): McpToolSchema | null {
+    return GUARDED_NATIVE_TOOLS[qualifiedName] ?? null;
+  }
+
+  private async executeGuardedNativeTool(
+    qualifiedName: string,
+    args: Record<string, unknown>,
+    state: InternalCheckpointState
+  ): Promise<{ output: string; isError: boolean; latencyMs: number }> {
+    const start = performance.now();
+    try {
+      if (qualifiedName === 'shoken__upsert_skill' && this.skills) {
+        const name = String(args.name ?? '').trim();
+        const description = String(args.description ?? '').trim();
+        const body = String(args.body ?? '').trim();
+        if (!name || !body) {
+          return {
+            output: 'Both "name" and "body" are required for shoken__upsert_skill.',
+            isError: true,
+            latencyMs: Math.round(performance.now() - start),
+          };
+        }
+        const existed = Boolean(this.skills.getSkill(name));
+        const rawResources = Array.isArray(args.resources)
+          ? (args.resources as Array<{ relative_path?: string; content?: string; kind?: string }>)
+          : [];
+        const resources = rawResources
+          .filter((r) => typeof r.relative_path === 'string' && typeof r.content === 'string')
+          .map((r) => ({
+            relativePath: r.relative_path!.trim(),
+            sizeBytes: Buffer.byteLength(r.content!, 'utf8'),
+            kind:
+              r.kind === 'script' || r.kind === 'asset' || r.kind === 'doc'
+                ? (r.kind as 'script' | 'asset' | 'doc')
+                : ('reference' as const),
+            inlineContent: r.content!,
+          }));
+
+        const saved = await this.skills.upsertUserSkill({
+          name,
+          description: description || undefined,
+          body,
+          triggers: Array.isArray(args.triggers) ? args.triggers.map(String) : undefined,
+          tags: Array.isArray(args.tags) ? args.tags.map(String) : undefined,
+          allowedTools: Array.isArray(args.allowed_tools) ? args.allowed_tools.map(String) : undefined,
+          resources: resources.length > 0 ? resources : undefined,
+          pinned: typeof args.pinned === 'boolean' ? args.pinned : undefined,
+          author: 'shoken-agent',
+        });
+
+        return {
+          output: JSON.stringify(
+            {
+              ok: saved.securityStatus !== 'quarantined',
+              action: existed ? 'updated' : 'created',
+              skill: {
+                name: saved.name,
+                description: saved.description,
+                source: saved.source,
+                sourcePath: saved.sourcePath,
+                enabled: saved.enabled,
+                pinned: saved.pinned,
+                securityStatus: saved.securityStatus,
+                injectionSignals: saved.injectionSignals,
+                resources: saved.resources.map((r) => r.relativePath),
+              },
+              ...(saved.securityStatus === 'quarantined'
+                ? {
+                    warning: `Skill was quarantined by OWASP LLM01 guard (${saved.injectionSignals.join(', ')}) and disabled.`,
+                  }
+                : {}),
+            },
+            null,
+            2
+          ),
+          isError: saved.securityStatus === 'quarantined',
+          latencyMs: Math.round(performance.now() - start),
+        };
+      }
+
+      if (qualifiedName === 'shoken__delete_skill' && this.skills) {
+        const name = String(args.name ?? '').trim();
+        if (!name) {
+          return { output: 'Missing required parameter: name', isError: true, latencyMs: 0 };
+        }
+        const res = this.skills.deleteSkill(name);
+        return {
+          output: JSON.stringify({ ok: res.deleted, name, ...(res.reason ? { reason: res.reason } : {}) }, null, 2),
+          isError: !res.deleted,
+          latencyMs: Math.round(performance.now() - start),
+        };
+      }
+
+      if (qualifiedName === 'shoken__forge_tool' && this.customTools) {
+        const name = String(args.name ?? '').trim();
+        const description = String(args.description ?? '').trim();
+        const runtime = (String(args.runtime ?? 'python').toLowerCase() as 'python' | 'node' | 'shell');
+        const code = String(args.code ?? '');
+        const inputSchema =
+          args.input_schema && typeof args.input_schema === 'object' && !Array.isArray(args.input_schema)
+            ? (args.input_schema as Record<string, unknown>)
+            : undefined;
+        const riskTier =
+          args.risk_tier === 'read' ||
+          args.risk_tier === 'write' ||
+          args.risk_tier === 'external' ||
+          args.risk_tier === 'exec'
+            ? args.risk_tier
+            : undefined;
+        const timeoutSeconds =
+          typeof args.timeout_seconds === 'number' ? args.timeout_seconds : undefined;
+
+        const existed = Boolean(this.customTools.getTool(name));
+        const record = this.customTools.upsertTool({
+          name,
+          description,
+          runtime,
+          code,
+          inputSchema,
+          riskTier,
+          timeoutSeconds,
+          author: 'llm',
+        });
+        await this.mcp.refreshServerTools('custom');
+        if (!state.unlockedTools.includes(record.qualifiedName)) {
+          state.unlockedTools.push(record.qualifiedName);
+        }
+        return {
+          output: JSON.stringify(
+            {
+              ok: true,
+              action: existed ? 'updated' : 'created',
+              tool: {
+                name: record.name,
+                qualifiedName: record.qualifiedName,
+                runtime: record.runtime,
+                riskTier: record.riskTier,
+                timeoutSeconds: record.timeoutSeconds,
+                inputSchema: record.inputSchema,
+              },
+              note: `Tool "${record.qualifiedName}" is now live in the MCP catalog and ready to call on the next turn.`,
+            },
+            null,
+            2
+          ),
+          isError: false,
+          latencyMs: Math.round(performance.now() - start),
+        };
+      }
+
+      if (qualifiedName === 'shoken__delete_custom_tool' && this.customTools) {
+        const name = String(args.name ?? '').trim();
+        if (!name) {
+          return { output: 'Missing required parameter: name', isError: true, latencyMs: 0 };
+        }
+        const res = this.customTools.deleteTool(name);
+        await this.mcp.refreshServerTools('custom');
+        return {
+          output: JSON.stringify({ ok: res.deleted, name: res.name }, null, 2),
+          isError: !res.deleted,
+          latencyMs: Math.round(performance.now() - start),
+        };
+      }
+
+      return {
+        output: `Unsupported native tool: ${qualifiedName}`,
+        isError: true,
+        latencyMs: Math.round(performance.now() - start),
+      };
+    } catch (err) {
+      return {
+        output: err instanceof Error ? err.message : String(err),
+        isError: true,
+        latencyMs: Math.round(performance.now() - start),
+      };
+    }
   }
 
   private async executeLoopFromState(
@@ -1897,7 +2240,7 @@ export class HarnessRuntime {
             continue;
           }
 
-          const preSchema = this.mcp.findTool(tc.name);
+          const preSchema = this.mcp.findTool(tc.name) ?? this.findGuardedNativeTool(tc.name);
           const preRiskTier = preSchema?.riskTier ?? 'read';
           const isReadProbe =
             response.toolCalls.length === 1 &&
@@ -2315,7 +2658,42 @@ export class HarnessRuntime {
             continue;
           }
 
-          const toolSchema = this.mcp.findTool(tc.name);
+          if (tc.name === 'shoken__list_custom_tools' && this.customTools) {
+            const filterName = typeof tc.arguments.name === 'string' ? tc.arguments.name.trim() : '';
+            const payload = filterName
+              ? (() => {
+                  const found = this.customTools!.getTool(filterName);
+                  return found
+                    ? { found: true, tool: found }
+                    : { found: false, error: `Custom tool not found: ${filterName}` };
+                })()
+              : { count: this.customTools.listTools(true).length, tools: this.customTools.listTools(true) };
+            const outJson = JSON.stringify(payload, null, 2);
+            state.toolsUsed.push(tc.name);
+            messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: outJson });
+            this.recordStep(
+              run,
+              'tool_call',
+              filterName ? `Inspect Custom Tool: ${filterName}` : 'List Custom Tools',
+              JSON.stringify(tc.arguments),
+              { toolName: tc.name },
+              10,
+              1
+            );
+            this.recordStep(
+              run,
+              'tool_result',
+              filterName ? `Custom Tool: ${filterName}` : `Custom Tools (${this.customTools.listTools(true).length})`,
+              outJson,
+              { toolName: tc.name, isError: Boolean(filterName && !(payload as { found?: boolean }).found) },
+              estimateTokens(outJson),
+              1
+            );
+            this.saveCheckpoint(run, messages, state);
+            continue;
+          }
+
+          const toolSchema = this.mcp.findTool(tc.name) ?? this.findGuardedNativeTool(tc.name);
           const riskTier = toolSchema?.riskTier ?? 'read';
 
           this.recordStep(
@@ -2555,7 +2933,9 @@ export class HarnessRuntime {
             );
           }
 
-          const toolRes = await this.mcp.callTool(tc.name, effectiveArgs);
+          const toolRes = this.findGuardedNativeTool(tc.name)
+            ? await this.executeGuardedNativeTool(tc.name, effectiveArgs, state)
+            : await this.mcp.callTool(tc.name, effectiveArgs);
           if (riskTier !== 'read' && !toolRes.isError) {
             // File/state mutation succeeded -> advance epoch so subsequent re-reads & re-compiles are allowed!
             callCountsInEpoch.clear();

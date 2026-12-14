@@ -205,7 +205,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     const mcpStatuses = app.mcp.listStatuses();
     return c.json({
       status: 'ok',
-      version: '0.4.5',
+      version: '0.4.6',
       provider: cfg.provider,
       model: cfg.model,
       stats: {
@@ -1728,6 +1728,42 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     const res = app.skills.readResource(name, relPath);
     if (!res.ok) return c.json({ error: res.content }, 404);
     return c.json({ name, resourcePath: relPath, content: res.content });
+  });
+
+  // ---- Self-Evolving Custom Forged Tools ----
+  api.get('/api/custom-tools', (c) => {
+    return c.json({ tools: app.customTools.listTools(true) });
+  });
+
+  api.post('/api/custom-tools', async (c) => {
+    const body = z
+      .object({
+        name: z.string().min(2).max(64),
+        description: z.string().min(1).max(1000),
+        runtime: z.enum(['python', 'node', 'shell']).default('python'),
+        code: z.string().min(1).max(100_000),
+        inputSchema: z.record(z.unknown()).optional(),
+        riskTier: z.enum(['read', 'write', 'external', 'exec']).optional(),
+        timeoutSeconds: z.number().int().min(2).max(300).optional(),
+        enabled: z.boolean().optional(),
+      })
+      .parse(await c.req.json());
+
+    try {
+      const tool = app.customTools.upsertTool({ ...body, author: 'user' });
+      await app.mcp.refreshServerTools('custom');
+      return c.json({ tool, tools: app.customTools.listTools(true) }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  api.delete('/api/custom-tools/:name', async (c) => {
+    const name = decodeURIComponent(c.req.param('name'));
+    const res = app.customTools.deleteTool(name);
+    await app.mcp.refreshServerTools('custom');
+    if (!res.deleted) return c.json({ error: `Custom tool "${name}" not found` }, 404);
+    return c.json({ ok: true, name: res.name, tools: app.customTools.listTools(true) });
   });
 
   // ---- Static Web Studio SPA Serving ----

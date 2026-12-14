@@ -23,6 +23,11 @@ const CURATED_FALLBACKS: Record<string, { displayName: string; friendlySummary: 
   research__arxiv_search: { displayName: '检索学术论文', friendlySummary: '按主题在 arXiv 实时搜索最新论文摘要与链接' },
   research__web_fetch: { displayName: '抓取网页正文', friendlySummary: '读取公开网页或在线文档的正文内容' },
   research__workspace_verify: { displayName: '校验文件语法指纹', friendlySummary: '检查配置文件语法合法性并计算文件校验值' },
+  terminal__shell_exec: { displayName: '执行终端命令', friendlySummary: '在本地 Shell 运行命令或后台长任务（受权限与审批护栏保护）' },
+  terminal__python_exec: { displayName: '运行 Python 脚本', friendlySummary: '以 UTF-8 无缓冲模式运行内联 Python 代码或 .py 实验脚本' },
+  terminal__process_status: { displayName: '查看后台任务状态', friendlySummary: '查询已启动终端/Python 后台实验的进度与最新日志输出' },
+  terminal__process_stop: { displayName: '终止后台任务', friendlySummary: '停止正在运行的终端或 Python 后台实验进程树' },
+  terminal__env_info: { displayName: '探测本地运行环境', friendlySummary: '查看操作系统、Python/Conda/Node/Git 版本与 GPU 状态' },
 };
 
 function heuristicName(tool: McpToolSchema): { displayName: string; friendlySummary: string } {

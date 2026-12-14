@@ -241,13 +241,15 @@ export class SkillManager {
           originLabel: g.label,
         });
       }
-      roots.push({
-        dir: path.join(this.dataDir, 'skills'),
-        source: 'global',
-        scope: 'global',
-        originLabel: 'Shoken',
-      });
     }
+
+    // Always include Shoken's own private user-skills directory inside dataDir
+    roots.push({
+      dir: path.join(this.dataDir, 'skills'),
+      source: 'global',
+      scope: 'global',
+      originLabel: 'Shoken',
+    });
 
     const wsBases = [this.workspaceDir];
     const resolvedWs = path.resolve(this.workspaceDir);
@@ -403,8 +405,8 @@ export class SkillManager {
         tags: parsed.tags,
         allowedTools: parsed.allowedTools,
         resources,
-        source: item.spec.source,
-        originLabel: item.spec.originLabel,
+        source: prev?.source === 'user' && item.spec.originLabel === 'Shoken' ? 'user' : item.spec.source,
+        originLabel: prev?.source === 'user' && item.spec.originLabel === 'Shoken' ? prev.originLabel : item.spec.originLabel,
         sourcePath: item.skillDir,
         version: parsed.version,
         author: parsed.author,
@@ -475,6 +477,67 @@ export class SkillManager {
     return this.db.getSkillByName(normalizeSkillSlug(name)) ?? this.db.getSkillByName(name.trim());
   }
 
+  private formatSkillMarkdown(record: {
+    name: string;
+    description: string;
+    body: string;
+    triggers: string[];
+    tags: string[];
+    allowedTools: string[];
+    version: string;
+    author: string | null;
+  }): string {
+    const fm: string[] = [
+      '---',
+      `name: ${record.name}`,
+      `description: ${JSON.stringify(record.description)}`,
+      `version: ${record.version || '1.0.0'}`,
+    ];
+    if (record.author) fm.push(`author: ${JSON.stringify(record.author)}`);
+    if (record.triggers.length > 0) fm.push(`triggers: ${JSON.stringify(record.triggers)}`);
+    if (record.tags.length > 0) fm.push(`tags: ${JSON.stringify(record.tags)}`);
+    if (record.allowedTools.length > 0) fm.push(`allowed-tools: ${JSON.stringify(record.allowedTools)}`);
+    fm.push('---', '');
+    return `${fm.join('\n')}${record.body.trim()}\n`;
+  }
+
+  private persistManagedSkillToDisk(
+    name: string,
+    markdown: string,
+    resources: SkillResourceMeta[]
+  ): { skillDir: string; syncedResources: SkillResourceMeta[] } {
+    const managedRoot = path.resolve(this.dataDir, 'skills');
+    const skillDir = path.resolve(managedRoot, name);
+    if (!skillDir.startsWith(managedRoot + path.sep)) {
+      throw new Error(`Invalid skill directory slug: ${name}`);
+    }
+    fs.mkdirSync(skillDir, { recursive: true });
+    fs.writeFileSync(path.join(skillDir, 'SKILL.md'), markdown, 'utf8');
+
+    for (const r of resources) {
+      if (typeof r.inlineContent !== 'string') continue;
+      const cleanRel = r.relativePath.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!cleanRel || cleanRel.includes('..')) continue;
+      const absTarget = path.resolve(skillDir, cleanRel);
+      if (!absTarget.startsWith(skillDir + path.sep)) continue;
+      fs.mkdirSync(path.dirname(absTarget), { recursive: true });
+      fs.writeFileSync(absTarget, r.inlineContent, 'utf8');
+    }
+
+    const diskResources = discoverSkillResources(skillDir);
+    const byPath = new Map<string, SkillResourceMeta>();
+    for (const dr of diskResources) byPath.set(dr.relativePath, dr);
+    for (const r of resources) {
+      const existingDisk = byPath.get(r.relativePath);
+      if (existingDisk) {
+        byPath.set(r.relativePath, { ...existingDisk, ...(r.inlineContent !== undefined ? { inlineContent: r.inlineContent } : {}) });
+      } else {
+        byPath.set(r.relativePath, r);
+      }
+    }
+    return { skillDir, syncedResources: Array.from(byPath.values()) };
+  }
+
   async upsertUserSkill(input: {
     rawMarkdown?: string;
     name?: string;
@@ -512,6 +575,26 @@ export class SkillManager {
     const source: SkillSource = existing?.source === 'builtin' ? 'builtin' : existing?.source ?? 'user';
     const security = this.scanSkillSecurity(description, body, source);
     const now = new Date().toISOString();
+    const version = input.version ?? parsed.version ?? existing?.version ?? '1.0.0';
+    const author = input.author !== undefined ? input.author : parsed.author ?? existing?.author ?? null;
+
+    let sourcePath = existing?.sourcePath ?? null;
+    let finalResources = input.resources ?? existing?.resources ?? [];
+    if (source !== 'builtin') {
+      const markdown = this.formatSkillMarkdown({
+        name,
+        description,
+        body,
+        triggers,
+        tags,
+        allowedTools,
+        version,
+        author,
+      });
+      const persisted = this.persistManagedSkillToDisk(name, markdown, finalResources);
+      sourcePath = persisted.skillDir;
+      finalResources = persisted.syncedResources;
+    }
 
     const record: SkillRecord = {
       id: existing?.id ?? `skl_${crypto.randomUUID().slice(0, 10)}`,
@@ -521,12 +604,12 @@ export class SkillManager {
       triggers,
       tags,
       allowedTools,
-      resources: input.resources ?? existing?.resources ?? [],
+      resources: finalResources,
       source,
       originLabel: existing?.originLabel ?? (source === 'builtin' ? 'Built-in' : 'Custom'),
-      sourcePath: existing?.sourcePath ?? null,
-      version: input.version ?? parsed.version ?? existing?.version ?? '1.0.0',
-      author: input.author !== undefined ? input.author : parsed.author ?? existing?.author ?? null,
+      sourcePath,
+      version,
+      author,
       enabled:
         input.enabled !== undefined
           ? input.enabled
@@ -565,13 +648,37 @@ export class SkillManager {
     const description = patch.description !== undefined ? patch.description.trim() : existing.description;
     const body = patch.body !== undefined ? patch.body.trim() : existing.body;
     const security = this.scanSkillSecurity(description, body, existing.source);
+    const triggers = patch.triggers ?? existing.triggers;
+    const tags = patch.tags ?? existing.tags;
+    const allowedTools = patch.allowedTools ?? existing.allowedTools;
+
+    let sourcePath = existing.sourcePath;
+    if (
+      existing.source !== 'builtin' &&
+      sourcePath &&
+      path.resolve(sourcePath).startsWith(path.resolve(this.dataDir, 'skills') + path.sep)
+    ) {
+      const markdown = this.formatSkillMarkdown({
+        name: existing.name,
+        description,
+        body,
+        triggers,
+        tags,
+        allowedTools,
+        version: existing.version,
+        author: existing.author,
+      });
+      this.persistManagedSkillToDisk(existing.name, markdown, existing.resources);
+    }
+
     const next: SkillRecord = {
       ...existing,
       description,
       body,
-      triggers: patch.triggers ?? existing.triggers,
-      tags: patch.tags ?? existing.tags,
-      allowedTools: patch.allowedTools ?? existing.allowedTools,
+      triggers,
+      tags,
+      allowedTools,
+      sourcePath,
       enabled: patch.enabled !== undefined ? patch.enabled : existing.enabled,
       pinned: patch.pinned !== undefined ? patch.pinned : existing.pinned,
       securityStatus: security.status,
@@ -592,6 +699,15 @@ export class SkillManager {
       return { deleted: false, reason: 'Built-in skills cannot be deleted; toggle disabled instead.' };
     }
     this.embeddingCache.delete(existing.name);
+    const managedRoot = path.resolve(this.dataDir, 'skills');
+    const managedDir = path.resolve(managedRoot, existing.name);
+    if (managedDir.startsWith(managedRoot + path.sep) && fs.existsSync(managedDir)) {
+      try {
+        fs.rmSync(managedDir, { recursive: true, force: true });
+      } catch {
+        // ignore fs cleanup error
+      }
+    }
     return { deleted: this.db.deleteSkill(existing.name) };
   }
 

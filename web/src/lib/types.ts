@@ -495,6 +495,23 @@ export interface McpToolSchema {
   riskTier: RiskTier;
 }
 
+export type CustomToolRuntime = 'python' | 'node' | 'shell';
+
+export interface CustomToolRecord {
+  name: string;
+  qualifiedName: string;
+  description: string;
+  runtime: CustomToolRuntime;
+  riskTier: RiskTier;
+  inputSchema: Record<string, unknown>;
+  code: string;
+  timeoutSeconds: number;
+  enabled: boolean;
+  author: 'llm' | 'user';
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface McpServerStatus {
   config: {
     id: string;

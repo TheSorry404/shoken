@@ -3,6 +3,8 @@ import { recordHttpDiagnosticError } from './client-context';
 import type {
   ApprovalRecord,
   ClientContextSnapshot,
+  CustomToolRecord,
+  CustomToolRuntime,
   EvalCase,
   EvalRunRecord,
   FindingRecord,
@@ -398,6 +400,28 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(body),
     }),
+
+  // Self-Evolving Custom Forged Tools
+  listCustomTools: () => request<{ tools: CustomToolRecord[] }>('/api/custom-tools'),
+  upsertCustomTool: (body: {
+    name: string;
+    description: string;
+    runtime: CustomToolRuntime;
+    code: string;
+    inputSchema?: Record<string, unknown>;
+    riskTier?: 'read' | 'write' | 'external' | 'exec';
+    timeoutSeconds?: number;
+    enabled?: boolean;
+  }) =>
+    request<{ tool: CustomToolRecord; tools: CustomToolRecord[] }>('/api/custom-tools', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  deleteCustomTool: (name: string) =>
+    request<{ ok: boolean; name: string; tools: CustomToolRecord[] }>(
+      `/api/custom-tools/${encodeURIComponent(name)}`,
+      { method: 'DELETE' }
+    ),
 
   // Skills (SKILL.md Progressive Disclosure & Mid-Reasoning Retrieval)
   listSkills: (lang?: UiLanguage) =>

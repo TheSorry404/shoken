@@ -14,7 +14,7 @@ const program = new Command();
 program
   .name('shoken')
   .description('Shoken (所見) — Findings-First Deterministic Agent Harness CLI & Web Studio')
-  .version('0.4.5');
+  .version('0.4.6');
 
 function openBrowser(url: string): void {
   const platform = process.platform;
@@ -80,7 +80,7 @@ program
         const memCount = app.memory.listMemories().length;
 
         console.log('');
-        console.log('  SHOKEN (所見) // Findings-First Agent Harness Studio v0.4.5');
+        console.log('  SHOKEN (所見) // Findings-First Agent Harness Studio v0.4.6');
         console.log('  ────────────────────────────────────────────────────────────');
         console.log(`  Launch Mode  : ${useCloudShell ? 'Cloud Shell (default, pass --local for pure localhost)' : useTls ? 'Local HTTPS (custom TLS certificate)' : 'Pure Local (--local)'}`);
         console.log(`  Local Studio : ${localUrl}`);

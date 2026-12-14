@@ -20,11 +20,11 @@ const SECRET_PATTERNS: RegExp[] = [
 export const DEFAULT_POLICY_RULES: PolicyRule[] = [
   {
     id: 'rule-deny-exec',
-    name: 'Block Arbitrary Execution',
-    description: 'Deny exec-tier tools by default to prevent unsandboxed shell commands.',
+    name: 'HITL Gate for Shell Execution',
+    description: 'Require explicit human approval before executing terminal commands, Python scripts, or forged tools.',
     riskTier: 'exec',
     toolPattern: '*',
-    action: 'deny',
+    action: 'require_approval',
     enabled: true,
     priority: 10,
   },
@@ -133,6 +133,21 @@ export class PolicyEngine {
       for (const rule of DEFAULT_POLICY_RULES) {
         this.db.upsertPolicyRule(rule);
       }
+      this.db.setSetting('migrated_exec_hitl_v1', true);
+      return;
+    }
+
+    // One-time migration for existing databases that still carry the untouched legacy deny-exec default
+    if (!this.db.getSetting<boolean>('migrated_exec_hitl_v1')) {
+      const legacyExec = existing.find((r) => r.id === 'rule-deny-exec');
+      if (
+        legacyExec &&
+        legacyExec.action === 'deny' &&
+        legacyExec.description === 'Deny exec-tier tools by default to prevent unsandboxed shell commands.'
+      ) {
+        this.db.upsertPolicyRule(DEFAULT_POLICY_RULES[0]!);
+      }
+      this.db.setSetting('migrated_exec_hitl_v1', true);
     }
   }
 

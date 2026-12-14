@@ -125,6 +125,22 @@ class StdioMcpConnection {
     }
     this.proc = null;
   }
+
+  /** Gracefully waits for any in-flight RPCs (up to graceMs) before shutting down the replaced child process. */
+  drainAndClose(graceMs = 5_000): void {
+    if (this.pending.size === 0) {
+      this.close();
+      return;
+    }
+    const start = Date.now();
+    const check = setInterval(() => {
+      if (this.pending.size === 0 || Date.now() - start >= graceMs) {
+        clearInterval(check);
+        this.close();
+      }
+    }, 30);
+    check.unref();
+  }
 }
 
 class HttpMcpConnection {
@@ -230,23 +246,33 @@ class HttpMcpConnection {
     this.connected = false;
     this.sessionId = null;
   }
+
+  drainAndClose(): void {
+    this.close();
+  }
 }
 
 export class McpHub {
   private connections = new Map<string, StdioMcpConnection | HttpMcpConnection>();
   private toolCache = new Map<string, McpToolSchema[]>();
   private errors = new Map<string, string | null>();
+  private connectGen = new Map<string, number>();
+  private reconnectQueue: Promise<void> = Promise.resolve();
+  private closed = false;
 
   constructor(
     private readonly db: ShokenDatabase,
     private readonly workspaceDir: string,
-    private readonly envFactory?: () => NodeJS.ProcessEnv
+    private readonly envFactory?: () => NodeJS.ProcessEnv,
+    private readonly dataDir?: string
   ) {}
 
   ensureBuiltinServers(serverScripts: {
     workspaceScript: string;
     opsScript: string;
     researchScript?: string;
+    terminalScript?: string;
+    customToolsScript?: string;
   }): void {
     const now = new Date().toISOString();
     const builtins: McpServerConfig[] = [
@@ -261,6 +287,36 @@ export class McpHub {
         builtin: true,
         createdAt: now,
       },
+      ...(serverScripts.terminalScript
+        ? [
+            {
+              id: 'terminal',
+              name: '本地终端与实验执行器',
+              description: '执行宿主机终端命令、Python 实验脚本、后台长任务监控与环境/GPU 探测（受权限策略保护）。',
+              transport: 'stdio' as const,
+              command: process.execPath,
+              args: [serverScripts.terminalScript],
+              enabled: true,
+              builtin: true,
+              createdAt: now,
+            },
+          ]
+        : []),
+      ...(serverScripts.customToolsScript
+        ? [
+            {
+              id: 'custom',
+              name: '自定义工具库',
+              description: '用户或模型通过自进化接口锻造并热加载的自定义 Python / Node / Shell 工具集合。',
+              transport: 'stdio' as const,
+              command: process.execPath,
+              args: [serverScripts.customToolsScript],
+              enabled: true,
+              builtin: true,
+              createdAt: now,
+            },
+          ]
+        : []),
       ...(serverScripts.researchScript
         ? [
             {
@@ -294,16 +350,29 @@ export class McpHub {
     }
   }
 
-  async reconnectStdioServers(): Promise<void> {
-    const configs = this.db.listMcpServers().filter((c) => c.enabled && c.transport === 'stdio');
-    for (const cfg of configs) {
-      if (!this.connections.has(cfg.id)) continue;
-      try {
-        await this.connectServer(cfg);
-      } catch {
-        // Non-fatal: server error is recorded on status
-      }
-    }
+  reconnectStdioServers(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    this.reconnectQueue = this.reconnectQueue
+      .catch(() => {})
+      .then(async () => {
+        if (this.closed) return;
+        let configs: McpServerConfig[];
+        try {
+          configs = this.db.listMcpServers().filter((c) => c.enabled && c.transport === 'stdio');
+        } catch {
+          return;
+        }
+        for (const cfg of configs) {
+          if (this.closed) return;
+          if (!this.connections.has(cfg.id)) continue;
+          try {
+            await this.connectServer(cfg);
+          } catch {
+            // Non-fatal: server error is recorded on status
+          }
+        }
+      });
+    return this.reconnectQueue;
   }
 
   async connectAll(): Promise<McpServerStatus[]> {
@@ -327,39 +396,55 @@ export class McpHub {
   }
 
   async connectServer(cfg: McpServerConfig): Promise<McpServerStatus> {
-    this.disconnectServer(cfg.id);
+    if (this.closed) {
+      return {
+        config: cfg,
+        connected: false,
+        latencyMs: null,
+        toolCount: 0,
+        tools: [],
+        error: 'MCP hub closed',
+      };
+    }
+    const gen = (this.connectGen.get(cfg.id) ?? 0) + 1;
+    this.connectGen.set(cfg.id, gen);
+    const prevConn = this.connections.get(cfg.id) ?? null;
+
+    const extraEnv: Record<string, string> = {
+      SHOKEN_WORKSPACE_DIR: this.workspaceDir,
+      ...(this.dataDir ? { SHOKEN_DATA_DIR: this.dataDir } : {}),
+    };
     const conn =
       cfg.transport === 'stdio'
-        ? new StdioMcpConnection(cfg, { SHOKEN_WORKSPACE_DIR: this.workspaceDir }, this.envFactory)
+        ? new StdioMcpConnection(cfg, extraEnv, this.envFactory)
         : new HttpMcpConnection(cfg);
-    this.connections.set(cfg.id, conn);
 
     try {
       await conn.connect();
-      const rawToolsRes = (await conn.request('tools/list', {})) as {
-        tools?: Array<{
-          name: string;
-          description?: string;
-          inputSchema?: Record<string, unknown>;
-          annotations?: { riskTier?: RiskTier };
-        }>;
-      };
+      const tools = await this.fetchAndCacheServerTools(cfg, conn, false);
 
-      const tools: McpToolSchema[] = (rawToolsRes.tools ?? []).map((t) => {
-        const qualifiedName = `${cfg.id}__${t.name}`;
+      // If hub closed or a newer connectServer/disconnectServer superseded this attempt, discard cleanly
+      if (this.closed || this.connectGen.get(cfg.id) !== gen) {
+        conn.close();
+        const curConn = this.connections.get(cfg.id);
+        const curTools = this.toolCache.get(cfg.id) ?? [];
         return {
-          name: t.name,
-          qualifiedName,
-          serverId: cfg.id,
-          serverName: cfg.name,
-          description: t.description ?? '',
-          inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
-          riskTier: inferRiskTier(t.name, t.annotations?.riskTier),
+          config: cfg,
+          connected: Boolean(curConn?.connected),
+          latencyMs: curConn?.latencyMs ?? null,
+          toolCount: curTools.length,
+          tools: curTools,
+          error: this.errors.get(cfg.id) ?? null,
         };
-      });
+      }
 
+      // Zero-downtime atomic swap: publish new connection + tools first, then drain & close old child process
+      this.connections.set(cfg.id, conn);
       this.toolCache.set(cfg.id, tools);
       this.errors.set(cfg.id, null);
+      if (prevConn && prevConn !== conn) {
+        prevConn.drainAndClose();
+      }
 
       return {
         config: cfg,
@@ -370,9 +455,16 @@ export class McpHub {
         error: null,
       };
     } catch (err) {
+      conn.close();
       const msg = err instanceof Error ? err.message : String(err);
-      this.errors.set(cfg.id, msg);
-      this.toolCache.set(cfg.id, []);
+      if (this.connectGen.get(cfg.id) === gen) {
+        if (prevConn) {
+          prevConn.close();
+          this.connections.delete(cfg.id);
+        }
+        this.errors.set(cfg.id, msg);
+        this.toolCache.set(cfg.id, []);
+      }
       return {
         config: cfg,
         connected: false,
@@ -384,7 +476,53 @@ export class McpHub {
     }
   }
 
+  private async fetchAndCacheServerTools(
+    cfg: McpServerConfig,
+    conn: StdioMcpConnection | HttpMcpConnection,
+    updateCache = true
+  ): Promise<McpToolSchema[]> {
+    const rawToolsRes = (await conn.request('tools/list', {})) as {
+      tools?: Array<{
+        name: string;
+        description?: string;
+        inputSchema?: Record<string, unknown>;
+        annotations?: { riskTier?: RiskTier };
+      }>;
+    };
+
+    const tools: McpToolSchema[] = (rawToolsRes.tools ?? []).map((t) => {
+      const qualifiedName = `${cfg.id}__${t.name}`;
+      return {
+        name: t.name,
+        qualifiedName,
+        serverId: cfg.id,
+        serverName: cfg.name,
+        description: t.description ?? '',
+        inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
+        riskTier: inferRiskTier(t.name, t.annotations?.riskTier),
+      };
+    });
+
+    if (updateCache) {
+      this.toolCache.set(cfg.id, tools);
+    }
+    return tools;
+  }
+
+  /** Hot-refreshes a running MCP server's tool catalog without restarting the process. */
+  async refreshServerTools(serverId: string): Promise<McpToolSchema[]> {
+    const cfg = this.db.listMcpServers().find((s) => s.id === serverId);
+    if (!cfg || !cfg.enabled) return [];
+    const conn = this.connections.get(serverId);
+    if (!conn || !conn.connected) {
+      const st = await this.connectServer(cfg);
+      return st.tools;
+    }
+    return this.fetchAndCacheServerTools(cfg, conn, true);
+  }
+
   disconnectServer(serverId: string): void {
+    this.connectGen.set(serverId, (this.connectGen.get(serverId) ?? 0) + 1);
     const existing = this.connections.get(serverId);
     if (existing) {
       existing.close();
@@ -461,7 +599,12 @@ export class McpHub {
     }
 
     try {
-      const res = (await conn.request('tools/call', { name: toolName, arguments: args })) as {
+      const requestedSec = Number(args.timeout_seconds ?? 0);
+      const rpcTimeoutMs =
+        serverId === 'terminal' || serverId === 'custom'
+          ? Math.min(620_000, Math.max(135_000, Number.isFinite(requestedSec) && requestedSec > 0 ? requestedSec * 1000 + 20_000 : 135_000))
+          : 30_000;
+      const res = (await conn.request('tools/call', { name: toolName, arguments: args }, rpcTimeoutMs)) as {
         content?: Array<{ type: string; text?: string }>;
         isError?: boolean;
       };
@@ -509,6 +652,7 @@ export class McpHub {
   }
 
   closeAll(): void {
+    this.closed = true;
     for (const [id] of this.connections) {
       this.disconnectServer(id);
     }

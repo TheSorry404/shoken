@@ -26,7 +26,14 @@ import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { ToggleSwitch } from '../components/ToggleSwitch';
 import { SkillsPanel } from '../components/SkillsPanel';
-import type { McpServerStatus, McpToolSchema, PolicyAction, PolicyRule } from '../lib/types';
+import type {
+  CustomToolRecord,
+  CustomToolRuntime,
+  McpServerStatus,
+  McpToolSchema,
+  PolicyAction,
+  PolicyRule,
+} from '../lib/types';
 
 interface McpPreset {
   id: string;
@@ -126,11 +133,23 @@ export const McpPolicyPage: React.FC<{
   const { bi, tf } = useI18n();
   const [servers, setServers] = useState<McpServerStatus[]>([]);
   const [rules, setRules] = useState<PolicyRule[]>([]);
+  const [customTools, setCustomTools] = useState<CustomToolRecord[]>([]);
   const [skillCount, setSkillCount] = useState<number>(0);
   const [selection, setSelection] = useState<LeftSelection>({ kind: 'server', id: 'workspace' });
   const [toast, setToast] = useState<string | null>(null);
   const [reconnectingId, setReconnectingId] = useState<string | null>(null);
   const [renaming, setRenaming] = useState(false);
+
+  // Custom forged tool viewer & creator
+  const [sourceOpenTool, setSourceOpenTool] = useState<string | null>(null);
+  const [showNewCustomTool, setShowNewCustomTool] = useState(false);
+  const [ctName, setCtName] = useState('');
+  const [ctRuntime, setCtRuntime] = useState<CustomToolRuntime>('python');
+  const [ctDesc, setCtDesc] = useState('');
+  const [ctSchema, setCtSchema] = useState('{\n  "type": "object",\n  "properties": {\n    "text": { "type": "string" }\n  },\n  "required": ["text"]\n}');
+  const [ctCode, setCtCode] = useState('def run(args: dict):\n    return {"echo": args.get("text", "")}\n');
+  const [ctSaving, setCtSaving] = useState(false);
+  const [ctError, setCtError] = useState<string | null>(null);
 
   // Inline tool try-it state
   const [openToolId, setOpenToolId] = useState<string | null>(null);
@@ -161,14 +180,16 @@ export const McpPolicyPage: React.FC<{
   };
 
   const loadAll = async () => {
-    const [mcpRes, polRes, sklRes] = await Promise.all([
+    const [mcpRes, polRes, sklRes, ctRes] = await Promise.all([
       api.listMcpServers(),
       api.listPolicyRules(),
       api.listSkills().catch(() => ({ skills: [], stats: { total: 0, enabled: 0, pinned: 0, quarantined: 0 } })),
+      api.listCustomTools().catch(() => ({ tools: [] as CustomToolRecord[] })),
     ]);
     setServers(mcpRes.servers);
     setRules(polRes.rules);
     setSkillCount(sklRes.stats.enabled);
+    setCustomTools(ctRes.tools);
     setSelection((prev) => {
       if (prev.kind === 'server' && !mcpRes.servers.some((s) => s.config.id === prev.id)) {
         const first = mcpRes.servers[0];
@@ -354,6 +375,49 @@ export const McpPolicyPage: React.FC<{
     flashToast(bi('已保存权限设置', 'Saved'));
   };
 
+  const handleSaveCustomTool = async () => {
+    if (!ctName.trim() || !ctDesc.trim() || !ctCode.trim() || ctSaving) return;
+    setCtSaving(true);
+    setCtError(null);
+    try {
+      let parsedSchema: Record<string, unknown> = { type: 'object', properties: {} };
+      if (ctSchema.trim()) {
+        try {
+          parsedSchema = JSON.parse(ctSchema) as Record<string, unknown>;
+        } catch {
+          setCtError(bi('JSON 格式有误', 'Invalid JSON'));
+          setCtSaving(false);
+          return;
+        }
+      }
+      await api.upsertCustomTool({
+        name: ctName.trim(),
+        description: ctDesc.trim(),
+        runtime: ctRuntime,
+        code: ctCode,
+        inputSchema: parsedSchema,
+      });
+      await loadAll();
+      onRefreshHealth();
+      setShowNewCustomTool(false);
+      setCtName('');
+      setCtDesc('');
+      flashToast(bi('自定义工具已保存并热加载', 'Custom tool saved'));
+    } catch (err) {
+      setCtError(err instanceof Error ? err.message : bi('保存失败', 'Failed to save'));
+    } finally {
+      setCtSaving(false);
+    }
+  };
+
+  const handleDeleteCustomTool = async (name: string) => {
+    await api.deleteCustomTool(name);
+    if (sourceOpenTool === name) setSourceOpenTool(null);
+    await loadAll();
+    onRefreshHealth();
+    flashToast(bi('已删除自定义工具', 'Custom tool deleted'));
+  };
+
   const riskBadge = (tier: string) => {
     switch (tier) {
       case 'read':
@@ -517,6 +581,19 @@ export const McpPolicyPage: React.FC<{
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {activeServer.config.id === 'custom' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCtError(null);
+                        setShowNewCustomTool(true);
+                      }}
+                      className="px-3 py-1.5 rounded-xl text-[12.5px] font-medium bg-[var(--ink-primary)] text-[var(--bg-surface)] hover:opacity-90 inline-flex items-center gap-1.5 btn-press cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      {bi('新建工具', 'New Tool')}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleAiRename(activeServer.config.id)}
@@ -555,6 +632,15 @@ export const McpPolicyPage: React.FC<{
               )}
 
               {/* 清爽单列工具列表：中文友好名在最前，点击即展开试用 */}
+              {activeServer.config.id === 'custom' && activeServer.tools.length === 0 && (
+                <div className="surface-card rounded-2xl p-6 text-center text-[13px] text-[var(--ink-secondary)]">
+                  {bi(
+                    '暂未锻造自定义工具。你可以直接在对话中让模型为你编写 Python/Node/Shell 工具，或点击上方「新建工具」手动添加。',
+                    'No custom tools forged yet. Ask the agent in chat to forge a Python/Node/Shell tool, or click New Tool above.'
+                  )}
+                </div>
+              )}
+
               <div className="space-y-2.5">
                 {activeServer.tools.map((t) => {
                   const qn = t.qualifiedName;
@@ -567,6 +653,11 @@ export const McpPolicyPage: React.FC<{
                   );
                   const formVals = formByTool[qn] ?? {};
                   const res = resultByTool[qn];
+                  const customMeta =
+                    activeServer.config.id === 'custom'
+                      ? customTools.find((ct) => ct.name === t.name) ?? null
+                      : null;
+                  const isSourceOpen = customMeta ? sourceOpenTool === customMeta.name : false;
 
                   return (
                     <div key={qn} className="surface-card rounded-2xl overflow-hidden">
@@ -582,6 +673,16 @@ export const McpPolicyPage: React.FC<{
                             <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${rb.bg} ${rb.color}`}>
                               {rb.label}
                             </span>
+                            {customMeta && (
+                              <span className="font-mono-tech text-[10.5px] px-2 py-0.5 rounded-full bg-[var(--bg-recessed)] text-[var(--ink-secondary)]">
+                                {customMeta.runtime}
+                              </span>
+                            )}
+                            {customMeta?.author === 'llm' && (
+                              <span className="text-[10.5px] px-2 py-0.5 rounded-full bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] font-medium">
+                                {bi('AI 锻造', 'Agent Forged')}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[13px] text-[var(--ink-secondary)]">
                             {t.friendlySummary || t.description}
@@ -589,6 +690,31 @@ export const McpPolicyPage: React.FC<{
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
+                          {customMeta && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSourceOpenTool(isSourceOpen ? null : customMeta.name);
+                                }}
+                                className="px-2 py-1 rounded-lg text-[12px] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+                              >
+                                {isSourceOpen ? bi('收起源码', 'Hide Source') : bi('源码', 'View Source')}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleDeleteCustomTool(customMeta.name);
+                                }}
+                                title={bi('删除', 'Delete')}
+                                className="p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--accent-danger)] cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
                           <span className="text-[12.5px] text-[var(--ink-muted)]">
                             {isOpen ? bi('收起', 'Close') : bi('试用', 'Test')}
                           </span>
@@ -599,6 +725,14 @@ export const McpPolicyPage: React.FC<{
                           />
                         </div>
                       </div>
+
+                      {customMeta && isSourceOpen && (
+                        <div className="px-5 py-3.5 hairline-t bg-[var(--bg-recessed)]/70">
+                          <pre className="font-mono-tech text-[12px] leading-relaxed whitespace-pre-wrap break-words max-h-64 overflow-auto m-0">
+                            {customMeta.code}
+                          </pre>
+                        </div>
+                      )}
 
                       <div className="accordion-grid" data-open={isOpen ? 'true' : 'false'}>
                         <div>
@@ -631,7 +765,14 @@ export const McpPolicyPage: React.FC<{
                               props.length > 0 ? (
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                   {props.map(([k, def]) => (
-                                    <div key={k} className={k === 'content' ? 'sm:col-span-2 space-y-1' : 'space-y-1'}>
+                                    <div
+                                      key={k}
+                                      className={
+                                        k === 'content' || k === 'code' || k === 'command'
+                                          ? 'sm:col-span-2 space-y-1'
+                                          : 'space-y-1'
+                                      }
+                                    >
                                       <label className="block text-[12px] font-medium text-[var(--ink-secondary)]">
                                         {k}
                                         {reqSet.has(k) && <span className="text-[var(--accent-danger)] ml-1">*</span>}
@@ -652,10 +793,11 @@ export const McpPolicyPage: React.FC<{
                                           }
                                           className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono-tech text-[12.5px]"
                                         />
-                                      ) : k === 'content' ? (
+                                      ) : k === 'content' || k === 'code' || k === 'command' ? (
                                         <textarea
-                                          rows={3}
+                                          rows={k === 'code' ? 5 : 3}
                                           value={String(formVals[k] ?? '')}
+                                          placeholder={def.description || k}
                                           onChange={(e) => updateToolField(qn, k, e.target.value)}
                                           className="w-full px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono-tech text-[12px]"
                                         />
@@ -974,6 +1116,125 @@ export const McpPolicyPage: React.FC<{
           )}
         </div>
       </div>
+
+      {showNewCustomTool && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4 animate-backdrop-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setShowNewCustomTool(false);
+          }}
+        >
+          <div className="popover-surface rounded-2xl w-full max-w-2xl p-6 space-y-4 animate-modal-in max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="text-[16px] font-semibold">{bi('新建自定义工具', 'Create Custom Tool')}</h3>
+              <button
+                type="button"
+                onClick={() => setShowNewCustomTool(false)}
+                className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer text-[13px]"
+              >
+                {bi('关闭', 'Close')}
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[12px] text-[var(--ink-secondary)] mb-1">
+                  {bi('工具标识名', 'Tool Slug')}
+                </label>
+                <input
+                  type="text"
+                  value={ctName}
+                  onChange={(e) => setCtName(e.target.value)}
+                  placeholder="parse_metrics_csv"
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] font-mono-tech text-[13px]"
+                />
+              </div>
+              <div>
+                <label className="block text-[12px] text-[var(--ink-secondary)] mb-1">
+                  {bi('运行时', 'Runtime')}
+                </label>
+                <select
+                  value={ctRuntime}
+                  onChange={(e) => {
+                    const next = e.target.value as CustomToolRuntime;
+                    setCtRuntime(next);
+                    if (next === 'node') {
+                      setCtCode('export default async function run(args) {\n  return { echo: args.text ?? "" };\n}\n');
+                    } else if (next === 'shell') {
+                      setCtCode('echo "Args: $SHOKEN_TOOL_ARGS"\n');
+                    } else {
+                      setCtCode('def run(args: dict):\n    return {"echo": args.get("text", "")}\n');
+                    }
+                  }}
+                  className="w-full px-3 py-2 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] text-[13px]"
+                >
+                  <option value="python">Python</option>
+                  <option value="node">Node.js (ESM)</option>
+                  <option value="shell">Shell</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[12px] text-[var(--ink-secondary)] mb-1">
+                {bi('功能描述', 'Description')}
+              </label>
+              <input
+                type="text"
+                value={ctDesc}
+                onChange={(e) => setCtDesc(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] text-[13px]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[12px] text-[var(--ink-secondary)] mb-1">JSON Schema</label>
+              <textarea
+                rows={4}
+                value={ctSchema}
+                onChange={(e) => setCtSchema(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] font-mono-tech text-[12px]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[12px] text-[var(--ink-secondary)] mb-1">
+                {bi('实现源码', 'Source Code')}
+              </label>
+              <textarea
+                rows={7}
+                value={ctCode}
+                onChange={(e) => setCtCode(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] font-mono-tech text-[12px]"
+              />
+            </div>
+
+            {ctError && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-[var(--accent-danger-soft)] text-[var(--accent-danger)] text-[12.5px]">
+                {ctError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowNewCustomTool(false)}
+                className="px-4 py-2 rounded-xl text-[13px] bg-[var(--bg-recessed)] text-[var(--ink-secondary)] cursor-pointer"
+              >
+                {bi('取消', 'Cancel')}
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveCustomTool}
+                disabled={ctSaving || !ctName.trim() || !ctDesc.trim() || !ctCode.trim()}
+                className="px-4 py-2 rounded-xl text-[13px] font-medium bg-[var(--ink-primary)] text-[var(--bg-surface)] disabled:opacity-40 cursor-pointer"
+              >
+                {ctSaving ? bi('保存中...', 'Saving...') : bi('保存并热加载', 'Save Tool')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
