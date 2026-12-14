@@ -4,8 +4,10 @@ import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
+  AtSign,
   Award,
   BookOpen,
+  Box,
   Brain,
   Check,
   CheckCircle2,
@@ -14,6 +16,7 @@ import {
   Code2,
   Copy,
   Database,
+  FileDiff,
   FileText,
   GitBranch,
   GitCompare,
@@ -25,6 +28,7 @@ import {
   Paperclip,
   Plus,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
@@ -35,6 +39,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { captureClientContext } from '../lib/client-context';
 import { buildEventStreamUrl } from '../lib/connection';
 import { useI18n } from '../lib/i18n';
 import { pickTimeGreeting } from '../lib/greetings';
@@ -52,6 +57,7 @@ import type {
   SavedProviderProfile,
   SettingsPayload,
   SkillRecord,
+  SubagentRunRecord,
   TaskPlanSnapshot,
   TrajectoryStep,
 } from '../lib/types';
@@ -86,6 +92,8 @@ interface WorkbenchPageProps {
   onRefreshHealth: () => void;
   onOpenSettingsSection: (shortcut: SettingsNavShortcut) => void;
   profileVersion?: number;
+  theme?: 'paper' | 'obsidian';
+  activeView?: string;
 }
 
 const PERMISSION_STORAGE_KEY = 'shoken-permission-mode';
@@ -123,6 +131,8 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   onRefreshHealth,
   onOpenSettingsSection,
   profileVersion = 0,
+  theme = 'paper',
+  activeView = 'workbench',
 }) => {
   const { lang, bi, tf } = useI18n();
   const [greetingSeed, setGreetingSeed] = useState<number>(() => Math.floor(Math.random() * 10000));
@@ -143,6 +153,14 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   const [enableMemory, setEnableMemory] = useState(true);
   const [enableSkills, setEnableSkills] = useState(true);
   const [availableSkills, setAvailableSkills] = useState<SkillRecord[]>([]);
+  const [pinnedSkills, setPinnedSkills] = useState<SkillRecord[]>([]);
+  const [skillMenuSearch, setSkillMenuSearch] = useState('');
+  const [skillPickerHighlight, setSkillPickerHighlight] = useState(0);
+  const [sessionSubagents, setSessionSubagents] = useState<SubagentRunRecord[]>([]);
+  const [showSpawnSubagent, setShowSpawnSubagent] = useState(false);
+  const [subagentPrompt, setSubagentPrompt] = useState('');
+  const [spawningSubagent, setSpawningSubagent] = useState(false);
+  const [expandedSubagentDiff, setExpandedSubagentDiff] = useState<Record<string, boolean>>({});
   const [executionMode, setExecutionMode] = useState<ExecutionMode>('auto');
   const [permissionMode, setPermissionModeState] = useState<PermissionMode>(
     () => readSavedPermissionMode() ?? 'ask'
@@ -172,7 +190,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   const [liveThoughtOpen, setLiveThoughtOpen] = useState<Record<string, boolean>>({});
 
   // Popovers
-  const [openMenu, setOpenMenu] = useState<'plus' | 'model' | 'perm' | null>(null);
+  const [openMenu, setOpenMenu] = useState<'plus' | 'skills' | 'model' | 'perm' | null>(null);
 
   // Slide-over right utility drawer (closed by default)
   const [showRightPane, setShowRightPane] = useState<boolean>(false);
@@ -293,19 +311,22 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
       setThreadItems([]);
       setSessionLedger([]);
       setSessionFindings([]);
+      setSessionSubagents([]);
       setWireByRun({});
       setActiveRunId(null);
       return;
     }
     try {
-      const [res, wireRes] = await Promise.all([
+      const [res, wireRes, subRes] = await Promise.all([
         api.getSessionThread(sessionId),
         api.listSessionWire(sessionId).catch(() => ({ exchanges: [] as LlmWireExchange[] })),
+        api.listSubagents(sessionId).catch(() => ({ subagents: [] as SubagentRunRecord[] })),
       ]);
       setSessionTitle(res.session.title);
       setThreadItems(res.items);
       setSessionLedger(res.ledger ?? []);
       setSessionFindings(res.findings ?? []);
+      setSessionSubagents(subRes.subagents ?? []);
       const groupedWire: Record<string, LlmWireExchange[]> = {};
       for (const ex of wireRes.exchanges) {
         if (!groupedWire[ex.runId]) groupedWire[ex.runId] = [];
@@ -624,16 +645,29 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
         enableRag,
         enableMemory,
         enableSkills,
+        forcedSkills: pinnedSkills.length > 0 ? pinnedSkills.map((s) => s.name) : undefined,
         strictPolicy: permissionMode !== 'full_access',
         executionMode,
         permissionMode,
       };
+      const clientContext =
+        settings?.shareBrowserContext !== false
+          ? captureClientContext({
+              theme,
+              activeView,
+              activeSessionId: targetSession,
+              permissionMode,
+              executionMode,
+            })
+          : undefined;
       const res = await api.createRun({
         sessionId: targetSession ?? undefined,
         prompt: text,
         options,
+        clientContext,
       });
       setPrompt('');
+      setPinnedSkills([]);
       const createdSid = res.run.sessionId;
       onSelectSession(createdSid);
       setActiveRunId(res.run.id);
@@ -740,6 +774,34 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     if (!selectedSessionId) return;
     await api.deleteSessionLedger(selectedSessionId, entryId);
     await loadThread(selectedSessionId);
+  };
+
+  const handleSpawnSubagent = async () => {
+    if (!selectedSessionId || !subagentPrompt.trim() || spawningSubagent) return;
+    setSpawningSubagent(true);
+    try {
+      const res = await api.spawnSubagent({
+        sessionId: selectedSessionId,
+        parentRunId: activeRunId,
+        prompt: subagentPrompt.trim(),
+      });
+      setSubagentPrompt('');
+      setShowSpawnSubagent(false);
+      setExpandedSubagentDiff((prev) => ({ ...prev, [res.subagent.id]: true }));
+      await loadThread(selectedSessionId);
+    } finally {
+      setSpawningSubagent(false);
+    }
+  };
+
+  const handleApplySubagent = async (id: string) => {
+    await api.applySubagent(id);
+    if (selectedSessionId) await loadThread(selectedSessionId);
+  };
+
+  const handleDiscardSubagent = async (id: string) => {
+    await api.discardSubagent(id);
+    if (selectedSessionId) await loadThread(selectedSessionId);
   };
 
   const openForkModal = (run: RunRecord, stepIndex: number) => {
@@ -853,13 +915,24 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   );
 
   const isEmptyDraft = selectedSessionId === null || threadItems.length === 0;
-  const boardBadgeCount = sessionLedger.length + sessionFindings.length + (latestPlan ? 1 : 0);
+  const activeSandboxCount = sessionSubagents.filter((s) => s.status === 'completed').length;
+  const boardBadgeCount = sessionLedger.length + sessionFindings.length + (latestPlan ? 1 : 0) + activeSandboxCount;
+
+  const pinnedSkillSet = useMemo(() => new Set(pinnedSkills.map((s) => s.name)), [pinnedSkills]);
+
+  const inlineSkillTrigger = useMemo(() => {
+    const m = /(?:^|\s)([/@])([^\s/@]*)$/.exec(prompt);
+    if (!m) return null;
+    return {
+      symbol: m[1] as '/' | '@',
+      query: (m[2] ?? '').toLowerCase(),
+      tokenLength: (m[1]?.length ?? 0) + (m[2]?.length ?? 0),
+    };
+  }, [prompt]);
 
   const slashSkillMatches = useMemo(() => {
-    if (!enableSkills) return [];
-    const m = /^\/([^\s]*)$/i.exec(prompt);
-    if (!m) return [];
-    const q = m[1]!.toLowerCase();
+    if (!inlineSkillTrigger) return [];
+    const q = inlineSkillTrigger.query;
     return availableSkills
       .filter(
         (s) =>
@@ -870,7 +943,47 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
           s.description.toLowerCase().includes(q)
       )
       .slice(0, 8);
-  }, [prompt, availableSkills, enableSkills]);
+  }, [inlineSkillTrigger, availableSkills]);
+
+  const popoverSkillMatches = useMemo(() => {
+    const q = skillMenuSearch.trim().toLowerCase();
+    return availableSkills
+      .filter(
+        (s) =>
+          !q ||
+          s.name.toLowerCase().includes(q) ||
+          (s.displayName ?? '').toLowerCase().includes(q) ||
+          (s.friendlySummary ?? '').toLowerCase().includes(q) ||
+          s.description.toLowerCase().includes(q)
+      )
+      .slice(0, 24);
+  }, [availableSkills, skillMenuSearch]);
+
+  useEffect(() => {
+    setSkillPickerHighlight(0);
+  }, [inlineSkillTrigger?.query, inlineSkillTrigger?.symbol]);
+
+  const togglePinnedSkill = (sk: SkillRecord) => {
+    setPinnedSkills((prev) => {
+      if (prev.some((x) => x.name === sk.name)) {
+        return prev.filter((x) => x.name !== sk.name);
+      }
+      if (prev.length >= 6) return prev;
+      return [...prev, sk];
+    });
+  };
+
+  const pinSkillFromInlineTrigger = (sk: SkillRecord) => {
+    setPinnedSkills((prev) => {
+      if (prev.some((x) => x.name === sk.name) || prev.length >= 6) return prev;
+      return [...prev, sk];
+    });
+    if (inlineSkillTrigger) {
+      const stripped = prompt.slice(0, prompt.length - inlineSkillTrigger.tokenLength);
+      setPrompt(stripped);
+    }
+    textareaRef.current?.focus();
+  };
 
   const composerElement = (
     <div
@@ -940,43 +1053,81 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
         </div>
       )}
 
+      {/* 手动强制绑定的技能芯片（支持 / 或 @ 多选强制生效） */}
+      {pinnedSkills.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 px-1">
+          {pinnedSkills.map((sk) => (
+            <span
+              key={sk.name}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] text-[12px] font-medium"
+              title={sk.friendlySummary || sk.description}
+            >
+              <AtSign className="w-3 h-3 shrink-0" />
+              <span className="max-w-[160px] truncate">{sk.displayName || sk.name}</span>
+              {sk.displayName && sk.displayName.toLowerCase() !== sk.name.toLowerCase() && (
+                <span className="font-mono-tech text-[10.5px] opacity-75 max-w-[110px] truncate">
+                  {sk.name}
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setPinnedSkills((prev) => prev.filter((x) => x.name !== sk.name))}
+                className="opacity-70 hover:opacity-100 cursor-pointer"
+                title={bi('移除强制技能', 'Remove pinned skill')}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+
       {slashSkillMatches.length > 0 && (
         <div className="mb-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-1.5 space-y-0.5 animate-popover-in">
           <div className="px-2 py-0.5 text-[11px] text-[var(--ink-muted)] flex items-center justify-between">
             <span className="inline-flex items-center gap-1">
               <BookOpen className="w-3 h-3 text-[var(--accent-primary)]" />
-              {bi('显式调用技能', 'Invoke Skill')}
+              {bi('强制使用技能作答（支持多选）', 'Mandate Skill(s) for This Turn')}
             </span>
-            <span className="font-mono-tech text-[10px]">/skill</span>
+            <span className="font-mono-tech text-[10px]">
+              {inlineSkillTrigger?.symbol || '@'}skill · ↑↓ Enter
+            </span>
           </div>
-          {slashSkillMatches.map((sk) => (
-            <button
-              key={sk.name}
-              type="button"
-              onClick={() => {
-                setPrompt(`/${sk.name} `);
-                textareaRef.current?.focus();
-              }}
-              className="w-full px-2.5 py-1.5 rounded-lg text-left hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 cursor-pointer"
-            >
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">
-                    {sk.displayName || sk.name}
-                  </span>
-                  <span className="font-mono-tech text-[10.5px] text-[var(--ink-muted)] truncate">
-                    /{sk.name}
+          {slashSkillMatches.map((sk, idx) => {
+            const isPinned = pinnedSkillSet.has(sk.name);
+            const active = idx === skillPickerHighlight;
+            return (
+              <button
+                key={sk.name}
+                type="button"
+                onMouseEnter={() => setSkillPickerHighlight(idx)}
+                onClick={() => pinSkillFromInlineTrigger(sk)}
+                className={`w-full px-2.5 py-1.5 rounded-lg text-left flex items-center justify-between gap-2 cursor-pointer ${
+                  active ? 'bg-[var(--bg-hover)]' : 'hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">
+                      {sk.displayName || sk.name}
+                    </span>
+                    <span className="font-mono-tech text-[10.5px] text-[var(--ink-muted)] truncate">
+                      {inlineSkillTrigger?.symbol || '@'}{sk.name}
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                    {sk.friendlySummary || sk.description}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {isPinned && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)]" />}
+                  <span className="font-mono-tech text-[10px] text-[var(--ink-muted)]">
+                    ~{sk.tokenCount}t
                   </span>
                 </div>
-                <div className="text-[11px] text-[var(--ink-muted)] truncate">
-                  {sk.friendlySummary || sk.description}
-                </div>
-              </div>
-              <span className="font-mono-tech text-[10px] text-[var(--ink-muted)] shrink-0">
-                ~{sk.tokenCount}t
-              </span>
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -986,12 +1137,32 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey) {
-            if (slashSkillMatches.length > 0) {
+          if (slashSkillMatches.length > 0) {
+            if (e.key === 'ArrowDown') {
               e.preventDefault();
-              setPrompt(`/${slashSkillMatches[0]!.name} `);
+              setSkillPickerHighlight((i) => (i + 1) % slashSkillMatches.length);
               return;
             }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setSkillPickerHighlight((i) => (i - 1 + slashSkillMatches.length) % slashSkillMatches.length);
+              return;
+            }
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              if (inlineSkillTrigger) {
+                setPrompt((p) => p.slice(0, p.length - inlineSkillTrigger.tokenLength));
+              }
+              return;
+            }
+            if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+              e.preventDefault();
+              const chosen = slashSkillMatches[skillPickerHighlight] ?? slashSkillMatches[0]!;
+              pinSkillFromInlineTrigger(chosen);
+              return;
+            }
+          }
+          if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             handleSend();
           }
@@ -999,7 +1170,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
         placeholder={
           uploadingFiles
             ? bi('正在读取文件...', 'Reading files...')
-            : bi('输入指令或问题，支持拖入文档与数据...', 'Ask Shoken or drop files here...')
+            : bi('输入指令或问题，输入 @ 或 / 可多选强制技能，支持拖入文件...', 'Ask Shoken, type @ or / to mandate skills, or drop files...')
         }
         className="w-full resize-none px-1.5 py-1 bg-transparent focus:outline-none text-[14.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] min-h-[38px]"
       />
@@ -1111,6 +1282,95 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                 >
                   {bi('管理长期记忆 →', 'Long-Term Memory →')}
                 </button>
+              </div>
+            )}
+          </div>
+
+          {/* @ 强制技能多选器 */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setSkillMenuSearch('');
+                setOpenMenu(openMenu === 'skills' ? null : 'skills');
+              }}
+              className={`h-8 px-2 rounded-xl text-[12.5px] inline-flex items-center gap-1 btn-press cursor-pointer ${
+                pinnedSkills.length > 0 || openMenu === 'skills'
+                  ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] font-medium'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+              }`}
+              title={bi('手动选择 / @ 强制使用的技能（支持多选）', 'Mandate one or more skills (@ /)')}
+            >
+              <AtSign className="w-3.5 h-3.5" />
+              {pinnedSkills.length > 0 && (
+                <span className="font-mono-tech text-[11px]">{pinnedSkills.length}</span>
+              )}
+            </button>
+
+            {openMenu === 'skills' && (
+              <div className="absolute bottom-10 left-0 z-40 w-80 popover-surface rounded-2xl p-2 space-y-1.5 animate-popover-in">
+                <div className="flex items-center justify-between px-1.5 pt-0.5 text-[11.5px] text-[var(--ink-muted)]">
+                  <span className="font-medium text-[var(--ink-secondary)]">
+                    {bi('强制使用技能（可多选）', 'Mandate Skills (Multi-Select)')}
+                  </span>
+                  {pinnedSkills.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPinnedSkills([])}
+                      className="text-[11px] text-[var(--accent-primary)] hover:underline cursor-pointer"
+                    >
+                      {bi('清空', 'Clear')}
+                    </button>
+                  )}
+                </div>
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={skillMenuSearch}
+                    onChange={(e) => setSkillMenuSearch(e.target.value)}
+                    placeholder={bi('搜索译名或英文原名...', 'Search name or original slug...')}
+                    className="w-full pl-8 pr-2.5 py-1.5 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] text-[12.5px] focus:outline-none"
+                  />
+                </div>
+                <div className="max-h-60 overflow-y-auto space-y-0.5">
+                  {popoverSkillMatches.length === 0 ? (
+                    <div className="px-2.5 py-4 text-center text-[12px] text-[var(--ink-muted)]">
+                      {bi('未找到匹配技能', 'No matching skills')}
+                    </div>
+                  ) : (
+                    popoverSkillMatches.map((sk) => {
+                      const selected = pinnedSkillSet.has(sk.name);
+                      return (
+                        <button
+                          key={sk.name}
+                          type="button"
+                          onClick={() => togglePinnedSkill(sk)}
+                          className={`w-full px-2.5 py-1.5 rounded-xl text-left flex items-center justify-between gap-2 cursor-pointer ${
+                            selected
+                              ? 'bg-[var(--accent-primary-soft)]/70'
+                              : 'hover:bg-[var(--bg-hover)]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="text-[12.5px] font-medium text-[var(--ink-primary)] truncate">
+                                {sk.displayName || sk.name}
+                              </span>
+                              <span className="font-mono-tech text-[10.5px] text-[var(--ink-muted)] truncate">
+                                {sk.name}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-[var(--ink-muted)] truncate">
+                              {sk.friendlySummary || sk.description}
+                            </div>
+                          </div>
+                          {selected && <Check className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
               </div>
             )}
           </div>
@@ -1449,8 +1709,24 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                         </div>
                       )}
 
-                      {/* 用户消息气泡（柔和暖色） */}
-                      <div className="flex justify-end">
+                      {/* 用户消息气泡（柔和暖色 + 本轮强制技能徽章） */}
+                      <div className="flex flex-col items-end gap-1">
+                        {run.options.forcedSkills && run.options.forcedSkills.length > 0 && (
+                          <div className="flex flex-wrap justify-end gap-1 max-w-[80%]">
+                            {run.options.forcedSkills.map((slug) => {
+                              const matched = availableSkills.find((s) => s.name === slug);
+                              return (
+                                <span
+                                  key={slug}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] font-medium"
+                                >
+                                  <AtSign className="w-2.5 h-2.5" />
+                                  <span>{matched?.displayName || slug}</span>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        )}
                         <div className="max-w-[80%] px-4 py-2.5 rounded-2xl rounded-tr-sm bg-[var(--bg-user-bubble)] text-[var(--ink-primary)] text-[14.5px] leading-relaxed">
                           {run.prompt}
                         </div>
@@ -2195,10 +2471,158 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                     </div>
                   ))
                 ) : (
-                  <div className="text-center py-10 text-[12.5px] text-[var(--ink-muted)]">
+                  <div className="text-center py-6 text-[12.5px] text-[var(--ink-muted)]">
                     {bi('暂无进度记录', 'No pinned notes yet')}
                   </div>
                 )}
+
+                {/* 隔离工作区子 Agent 沙箱变更审阅 */}
+                <div className="pt-3 hairline-t space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12px] text-[var(--ink-secondary)] inline-flex items-center gap-1.5">
+                      <Box className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                      {tf('隔离沙箱变更 ({count})', 'Sandbox Diffs ({count})', {
+                        count: sessionSubagents.length,
+                      })}
+                    </span>
+                    {selectedSessionId && (
+                      <button
+                        type="button"
+                        onClick={() => setShowSpawnSubagent((v) => !v)}
+                        className="text-[12px] text-[var(--accent-primary)] hover:underline cursor-pointer"
+                      >
+                        {showSpawnSubagent ? bi('收起', 'Close') : bi('发起隔离任务', 'Spawn Worker')}
+                      </button>
+                    )}
+                  </div>
+
+                  {showSpawnSubagent && (
+                    <div className="rounded-xl p-3 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2 animate-modal-in">
+                      <textarea
+                        rows={2}
+                        placeholder={bi(
+                          '描述交由隔离沙箱子 Agent 原型验证或重构的任务（不会直接改动主工作区）...',
+                          'Describe a task for an isolated workspace copy (main workspace stays untouched)...'
+                        )}
+                        value={subagentPrompt}
+                        onChange={(e) => setSubagentPrompt(e.target.value)}
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--bg-recessed)] text-[12px] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={spawningSubagent || !subagentPrompt.trim()}
+                        onClick={() => void handleSpawnSubagent()}
+                        className="w-full py-1.5 rounded-lg bg-[var(--ink-primary)] text-[var(--bg-surface)] text-[12px] font-medium disabled:opacity-40 btn-press cursor-pointer"
+                      >
+                        {spawningSubagent
+                          ? bi('沙箱执行中...', 'Running in sandbox...')
+                          : bi('在隔离沙箱中执行', 'Run in Isolated Sandbox')}
+                      </button>
+                    </div>
+                  )}
+
+                  {sessionSubagents.map((sub) => {
+                    const diffOpen = Boolean(expandedSubagentDiff[sub.id]);
+                    const statusBadge =
+                      sub.status === 'applied'
+                        ? { label: bi('已合并', 'Applied'), color: 'var(--accent-ok)', bg: 'var(--accent-ok-soft)' }
+                        : sub.status === 'discarded'
+                          ? { label: bi('已丢弃', 'Discarded'), color: 'var(--ink-muted)', bg: 'var(--bg-recessed)' }
+                          : sub.status === 'failed'
+                            ? { label: bi('失败', 'Failed'), color: 'var(--accent-danger)', bg: 'var(--accent-danger-soft)' }
+                            : { label: bi('待审阅', 'Review'), color: 'var(--accent-warn)', bg: 'var(--accent-warn-soft)' };
+                    return (
+                      <div
+                        key={sub.id}
+                        className="rounded-xl p-3 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[12.5px] font-medium truncate">{sub.title}</span>
+                          <span
+                            className="text-[10.5px] px-1.5 py-0.5 rounded font-medium shrink-0"
+                            style={{ background: statusBadge.bg, color: statusBadge.color }}
+                          >
+                            {statusBadge.label}
+                          </span>
+                        </div>
+                        {sub.summary && (
+                          <p className="text-[11.5px] text-[var(--ink-secondary)] leading-relaxed m-0">
+                            {sub.summary}
+                          </p>
+                        )}
+                        {sub.diffs.length > 0 && (
+                          <div className="space-y-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedSubagentDiff((prev) => ({ ...prev, [sub.id]: !diffOpen }))
+                              }
+                              className="inline-flex items-center gap-1 text-[11.5px] text-[var(--accent-primary)] hover:underline cursor-pointer"
+                            >
+                              <FileDiff className="w-3.5 h-3.5" />
+                              {tf('{count} 个文件变更', '{count} file diff(s)', { count: sub.diffs.length })}
+                              <ChevronRight
+                                className={`w-3 h-3 transition-transform ${diffOpen ? 'rotate-90' : ''}`}
+                              />
+                            </button>
+                            {diffOpen && (
+                              <div className="space-y-2 max-h-56 overflow-y-auto">
+                                {sub.diffs.map((d) => (
+                                  <div
+                                    key={d.path}
+                                    className="rounded-lg border border-[var(--border-subtle)] overflow-hidden"
+                                  >
+                                    <div className="px-2 py-1 bg-[var(--bg-recessed)] flex items-center justify-between text-[11px] font-mono-tech">
+                                      <span className="truncate">{d.path}</span>
+                                      <span className="shrink-0">
+                                        <span className="text-[var(--accent-ok)]">+{d.additions}</span>{' '}
+                                        <span className="text-[var(--accent-danger)]">-{d.deletions}</span>
+                                      </span>
+                                    </div>
+                                    <pre className="p-2 text-[10.5px] font-mono-tech leading-snug overflow-x-auto m-0 bg-[var(--bg-surface)]">
+                                      {d.unifiedDiff.split('\n').map((line, i) => (
+                                        <div
+                                          key={i}
+                                          className={
+                                            line.startsWith('+') && !line.startsWith('+++')
+                                              ? 'text-[var(--accent-ok)]'
+                                              : line.startsWith('-') && !line.startsWith('---')
+                                                ? 'text-[var(--accent-danger)]'
+                                                : 'text-[var(--ink-muted)]'
+                                          }
+                                        >
+                                          {line}
+                                        </div>
+                                      ))}
+                                    </pre>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                        {sub.status === 'completed' && (
+                          <div className="flex items-center gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => void handleApplySubagent(sub.id)}
+                              className="flex-1 py-1.5 rounded-lg bg-[var(--accent-ok)] text-white text-[11.5px] font-medium btn-press cursor-pointer"
+                            >
+                              {bi('采纳合并', 'Apply Diff')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleDiscardSubagent(sub.id)}
+                              className="px-3 py-1.5 rounded-lg bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:text-[var(--accent-danger)] text-[11.5px] cursor-pointer"
+                            >
+                              {bi('丢弃', 'Discard')}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
               </>
             )}
 

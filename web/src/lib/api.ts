@@ -1,13 +1,17 @@
 import { buildApiUrl, buildAuthHeaders } from './connection';
+import { recordHttpDiagnosticError } from './client-context';
 import type {
   ApprovalRecord,
+  ClientContextSnapshot,
   EvalCase,
   EvalRunRecord,
   FindingRecord,
+  FreeformMemoryIngestResult,
   HealthResponse,
   LedgerKind,
   LlmWireExchange,
   McpServerStatus,
+  MemoryConflictPair,
   MemoryEntry,
   MemoryGateEvaluation,
   MemoryTier,
@@ -27,6 +31,8 @@ import type {
   SkillDirectoryStatus,
   SkillMatchResult,
   SkillRecord,
+  SkillWatcherStatus,
+  SubagentRunRecord,
   TaskPlanSnapshot,
   TrajectoryStep,
   UiLanguage,
@@ -45,7 +51,9 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error((data as { error?: string }).error || `Request failed (${res.status})`) as Error & {
+    const msg = (data as { error?: string }).error || `Request failed (${res.status})`;
+    recordHttpDiagnosticError(url, res.status, msg);
+    const err = new Error(msg) as Error & {
       status?: number;
     };
     err.status = res.status;
@@ -147,7 +155,12 @@ export const api = {
 
   listRuns: (sessionId?: string) =>
     request<{ runs: RunRecord[] }>(sessionId ? `/api/runs?sessionId=${encodeURIComponent(sessionId)}` : '/api/runs'),
-  createRun: (input: { sessionId?: string; prompt: string; options?: Partial<RunOptions> }) =>
+  createRun: (input: {
+    sessionId?: string;
+    prompt: string;
+    options?: Partial<RunOptions>;
+    clientContext?: ClientContextSnapshot;
+  }) =>
     request<{ run: RunRecord }>('/api/runs', {
       method: 'POST',
       body: JSON.stringify(input),
@@ -278,6 +291,23 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ query, admitThreshold }),
     }),
+  ingestFreeformMemory: (body: { rawText: string; defaultPinned?: boolean; tags?: string[] }) =>
+    request<FreeformMemoryIngestResult>('/api/memory/ingest-freeform', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listMemoryConflicts: () => request<{ conflicts: MemoryConflictPair[] }>('/api/memory/conflicts'),
+  resolveMemoryConflict: (body: {
+    memoryAId: string;
+    memoryBId: string;
+    action: 'keep_a' | 'keep_b' | 'merge' | 'dismiss';
+    mergedTitle?: string;
+    mergedContent?: string;
+  }) =>
+    request<{ ok: boolean; kept?: MemoryEntry; archivedId?: string }>('/api/memory/conflicts/resolve', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   // MCP & Policy
   listMcpServers: () => request<{ servers: McpServerStatus[] }>('/api/mcp/servers'),
@@ -325,8 +355,41 @@ export const api = {
     request<{
       skills: SkillRecord[];
       directories?: SkillDirectoryStatus[];
+      watcher?: SkillWatcherStatus;
       stats: { total: number; enabled: number; pinned: number; quarantined: number };
     }>(lang ? `/api/skills?lang=${encodeURIComponent(lang)}` : '/api/skills'),
+  importSkillFromGit: (url: string) =>
+    request<{ skill: SkillRecord; resolvedUrl: string }>('/api/skills/import-git', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
+
+  // Isolated Sub-Agent Workspace Sandboxes
+  listSubagents: (sessionId?: string) =>
+    request<{ subagents: SubagentRunRecord[] }>(
+      sessionId ? `/api/subagents?sessionId=${encodeURIComponent(sessionId)}` : '/api/subagents'
+    ),
+  spawnSubagent: (body: {
+    sessionId: string;
+    parentRunId?: string | null;
+    title?: string;
+    prompt: string;
+    maxSteps?: number;
+  }) =>
+    request<{ subagent: SubagentRunRecord }>('/api/subagents', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  applySubagent: (id: string) =>
+    request<{ ok: boolean; appliedFiles: string[]; record?: SubagentRunRecord }>(
+      `/api/subagents/${encodeURIComponent(id)}/apply`,
+      { method: 'POST' }
+    ),
+  discardSubagent: (id: string) =>
+    request<{ ok: boolean; record?: SubagentRunRecord }>(
+      `/api/subagents/${encodeURIComponent(id)}/discard`,
+      { method: 'POST' }
+    ),
   renameSkills: (body: { lang?: UiLanguage; force?: boolean; limit?: number } = {}) =>
     request<{
       updated: number;

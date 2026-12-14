@@ -81,10 +81,115 @@ export interface MidReasoningSkillHint {
   activationRecord: SkillActivationRecord;
 }
 
+export interface SkillWatcherStatus {
+  watching: boolean;
+  watchedDirCount: number;
+  lastSyncAt: string | null;
+}
+
+function isBlockedPrivateHost(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (
+    h === 'localhost' ||
+    h === '::1' ||
+    h === '0.0.0.0' ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.startsWith('127.') ||
+    h.startsWith('10.') ||
+    h.startsWith('192.168.') ||
+    h.startsWith('169.254.') ||
+    h.startsWith('fc') ||
+    h.startsWith('fd') ||
+    h.startsWith('fe80:')
+  ) {
+    return true;
+  }
+  const m172 = /^172\.(\d+)\./.exec(h);
+  if (m172) {
+    const second = Number(m172[1]);
+    if (second >= 16 && second <= 31) return true;
+  }
+  return false;
+}
+
+/**
+ * Resolves a GitHub repo / tree / blob URL or direct HTTPS SKILL.md URL
+ * into candidate raw HTTPS URLs while enforcing strict SSRF protections.
+ */
+export function resolveGitSkillRawUrls(
+  rawUrl: string
+): { ok: true; candidates: string[] } | { ok: false; error: string } {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return { ok: false, error: 'URL is required' };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { ok: false, error: 'Invalid URL format' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { ok: false, error: 'Only HTTPS URLs are permitted for remote skill import' };
+  }
+  if (isBlockedPrivateHost(parsed.hostname)) {
+    return { ok: false, error: `Blocked private or loopback host: ${parsed.hostname}` };
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+
+  if (host === 'github.com' || host === 'www.github.com') {
+    const segs = cleanPath.split('/').filter(Boolean);
+    if (segs.length < 2) {
+      return { ok: false, error: 'GitHub URL must include owner and repository name' };
+    }
+    const owner = segs[0]!;
+    const repo = segs[1]!.replace(/\.git$/i, '');
+    if (segs[2] === 'blob' && segs.length >= 5) {
+      const branch = segs[3]!;
+      const filePath = segs.slice(4).join('/');
+      return {
+        ok: true,
+        candidates: [`https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${filePath}`],
+      };
+    }
+    if (segs[2] === 'tree' && segs.length >= 4) {
+      const branch = segs[3]!;
+      const subPath = segs.slice(4).join('/');
+      const base = subPath
+        ? `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${subPath}`
+        : `https://raw.githubusercontent.com/${owner}/${repo}/${branch}`;
+      return {
+        ok: true,
+        candidates: [`${base}/SKILL.md`, `${base}/skill.md`],
+      };
+    }
+    return {
+      ok: true,
+      candidates: [
+        `https://raw.githubusercontent.com/${owner}/${repo}/main/SKILL.md`,
+        `https://raw.githubusercontent.com/${owner}/${repo}/master/SKILL.md`,
+      ],
+    };
+  }
+
+  if (host === 'gitlab.com' && cleanPath.includes('/-/blob/')) {
+    return {
+      ok: true,
+      candidates: [`https://gitlab.com${cleanPath.replace('/-/blob/', '/-/raw/')}`],
+    };
+  }
+
+  return { ok: true, candidates: [parsed.toString()] };
+}
+
 export class SkillManager {
   private readonly embeddingCache = new Map<string, { hash: string; vector: number[] }>();
   private namer?: SkillAutoNamer;
   private lastDirectoryStatuses: SkillDirectoryStatus[] = [];
+  private watchers: fs.FSWatcher[] = [];
+  private watchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastSyncAt: string | null = null;
 
   constructor(
     private readonly db: ShokenDatabase,
@@ -491,12 +596,12 @@ export class SkillManager {
   }
 
   /**
-   * Detects explicit `/skill-name` or `$skill-name` slash/mention directives in user prompts.
+   * Detects explicit `/skill-name`, `@skill-name`, or `$skill-name` directives in user prompts.
    */
   extractExplicitMentions(text: string): string[] {
     const allNames = new Set(this.listSkills().map((s) => s.name));
     const found: string[] = [];
-    const re = /(?:^|[\s(])[/\$]([a-z0-9][a-z0-9_-]{1,63})\b/gi;
+    const re = /(?:^|[\s(（【\[])[/@\$]([a-z0-9][a-z0-9_-]{1,63})\b/gi;
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
       const slug = normalizeSkillSlug(m[1]!);
@@ -633,8 +738,14 @@ export class SkillManager {
 
   /**
    * Stage 1 (Pre-Turn Routing) with 3-Level Progressive Disclosure.
+   * Supports explicit user-selected `forcedSkills[]` (from UI chips or `@skill`/`/skill` mentions),
+   * unconditionally loading Level-2 instructions for all mandated skills and wrapping them with
+   * a mandatory compliance directive.
    */
-  async routePreTurn(prompt: string): Promise<PreTurnSkillRouteResult> {
+  async routePreTurn(
+    prompt: string,
+    options: { forcedSkills?: string[] } = {}
+  ): Promise<PreTurnSkillRouteResult> {
     const enabledClean = this.listSkills().filter(
       (s) => s.enabled && s.securityStatus !== 'quarantined'
     );
@@ -648,26 +759,40 @@ export class SkillManager {
       };
     }
 
+    const byName = new Map(enabledClean.map((s) => [s.name, s]));
     const matches = await this.searchSkills(prompt, { topK: Math.min(enabledClean.length, 16) });
     const now = new Date().toISOString();
     const activations: SkillActivationRecord[] = [];
     const activeSkills: SkillRecord[] = [];
     const activeNameSet = new Set<string>();
+    const mandatoryNameSet = new Set<string>();
 
-    for (const m of matches) {
-      if (m.explicit && !activeNameSet.has(m.skill.name)) {
-        activeNameSet.add(m.skill.name);
-        activeSkills.push(m.skill);
-        activations.push({
-          skillName: m.skill.name,
-          stage: 'explicit',
-          loadedLevel: 2,
-          score: m.compositeScore,
-          matchedSignals: m.matchedSignals,
-          reason: `Explicitly invoked via /${m.skill.name}`,
-          activatedAt: now,
-        });
-      }
+    // 1. User-forced skills (UI pinned chips + explicit /slug or @slug mentions)
+    const explicitSlugs = Array.from(
+      new Set([
+        ...(options.forcedSkills ?? []).map((n) => normalizeSkillSlug(n)),
+        ...this.extractExplicitMentions(prompt),
+      ])
+    ).slice(0, 6);
+
+    for (const slug of explicitSlugs) {
+      const skill = byName.get(slug);
+      if (!skill || activeNameSet.has(skill.name)) continue;
+      activeNameSet.add(skill.name);
+      mandatoryNameSet.add(skill.name);
+      activeSkills.push(skill);
+      const fromChip = (options.forcedSkills ?? []).some((n) => normalizeSkillSlug(n) === slug);
+      activations.push({
+        skillName: skill.name,
+        stage: 'explicit',
+        loadedLevel: 2,
+        score: 1.0,
+        matchedSignals: [fromChip ? `@${skill.name}` : `/${skill.name}`],
+        reason: fromChip
+          ? `User explicitly selected & mandated skill "${skill.name}" in composer`
+          : `Explicitly invoked via /${skill.name} or @${skill.name}`,
+        activatedAt: now,
+      });
     }
 
     for (const s of enabledClean) {
@@ -723,8 +848,16 @@ export class SkillManager {
           ].join('\n')
         : '';
 
-    const autoActivatedXml = activeSkills
-      .map((s) => this.formatLoadedSkillBlock(s))
+    const mandatoryDirective =
+      mandatoryNameSet.size > 0
+        ? `<mandatory_skills_directive>\nThe user explicitly selected and mandated these skill(s): ${Array.from(mandatoryNameSet).join(', ')}.\nYou MUST apply their workflows, checklists, and output conventions strictly in your reasoning and final answer.\n</mandatory_skills_directive>`
+        : '';
+
+    const autoActivatedXml = [
+      mandatoryDirective,
+      ...activeSkills.map((s) => this.formatLoadedSkillBlock(s, mandatoryNameSet.has(s.name))),
+    ]
+      .filter(Boolean)
       .join('\n\n');
 
     const skillTokens = estimateTokens(`${availableCatalogXml}\n${autoActivatedXml}`);
@@ -791,7 +924,7 @@ export class SkillManager {
     ];
   }
 
-  formatLoadedSkillBlock(skill: SkillRecord): string {
+  formatLoadedSkillBlock(skill: SkillRecord, mandatory = false): string {
     const resourceLines =
       skill.resources.length > 0
         ? [
@@ -804,13 +937,144 @@ export class SkillManager {
         : '';
 
     return [
-      `<active_skill name="${skill.name}" level="2" source="${skill.source}" tokens="${skill.tokenCount}">`,
+      `<active_skill name="${skill.name}" level="2" source="${skill.source}"${mandatory ? ' mandatory="true"' : ''} tokens="${skill.tokenCount}">`,
       skill.body,
       resourceLines,
       `</active_skill>`,
     ]
       .filter(Boolean)
       .join('\n');
+  }
+
+  /**
+   * Starts debounced file-system watchers on existing registered skill directories
+   * so newly created or edited SKILL.md files hot-reload automatically without restarts.
+   */
+  startWatching(): SkillWatcherStatus {
+    this.stopWatching();
+    const existingDirs = Array.from(
+      new Set(this.getRegisteredRoots().map((r) => r.dir).filter((d) => fs.existsSync(d)))
+    );
+
+    const scheduleSync = () => {
+      if (this.watchDebounceTimer) clearTimeout(this.watchDebounceTimer);
+      this.watchDebounceTimer = setTimeout(() => {
+        this.watchDebounceTimer = null;
+        void this.syncFromDisk()
+          .then(() => {
+            this.lastSyncAt = new Date().toISOString();
+          })
+          .catch(() => null);
+      }, 800);
+    };
+
+    for (const dir of existingDirs) {
+      try {
+        const watcher = fs.watch(dir, { recursive: process.platform === 'win32' || process.platform === 'darwin' }, (_ev, filename) => {
+          const name = typeof filename === 'string' ? filename.toLowerCase() : '';
+          if (!name || name.endsWith('.md') || name.includes('skill')) {
+            scheduleSync();
+          }
+        });
+        watcher.on('error', () => {
+          // Ignore transient OS watch errors
+        });
+        this.watchers.push(watcher);
+      } catch {
+        try {
+          const watcher = fs.watch(dir, () => scheduleSync());
+          watcher.on('error', () => {});
+          this.watchers.push(watcher);
+        } catch {
+          // Directory not watchable in this environment
+        }
+      }
+    }
+    this.lastSyncAt = this.lastSyncAt ?? new Date().toISOString();
+    return this.getWatcherStatus();
+  }
+
+  stopWatching(): void {
+    if (this.watchDebounceTimer) {
+      clearTimeout(this.watchDebounceTimer);
+      this.watchDebounceTimer = null;
+    }
+    for (const w of this.watchers) {
+      try {
+        w.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.watchers = [];
+  }
+
+  getWatcherStatus(): SkillWatcherStatus {
+    return {
+      watching: this.watchers.length > 0,
+      watchedDirCount: this.watchers.length,
+      lastSyncAt: this.lastSyncAt,
+    };
+  }
+
+  /**
+   * Fetches and imports a verified SKILL.md directly from a GitHub repo / tree / blob URL
+   * or HTTPS raw SKILL.md endpoint, enforcing strict SSRF protection, 512 KB cap, and OWASP LLM01 scan.
+   */
+  async importFromGitUrl(rawUrl: string): Promise<{ skill: SkillRecord; resolvedUrl: string }> {
+    const resolved = resolveGitSkillRawUrls(rawUrl);
+    if (!resolved.ok) {
+      throw new Error(resolved.error);
+    }
+
+    let lastError = 'Unable to download SKILL.md from remote URL';
+    for (const candidate of resolved.candidates) {
+      const ctrl = new AbortController();
+      const timeout = setTimeout(() => ctrl.abort(), 12000);
+      try {
+        const res = await fetch(candidate, {
+          signal: ctrl.signal,
+          headers: { Accept: 'text/plain, text/markdown, */*' },
+        });
+        if (!res.ok) {
+          lastError = `HTTP ${res.status} fetching ${candidate}`;
+          continue;
+        }
+        const text = await res.text();
+        if (Buffer.byteLength(text, 'utf8') > 512 * 1024) {
+          throw new Error('Remote SKILL.md exceeds 512 KB safety limit');
+        }
+        if (text.trim().length < 20) {
+          lastError = `Downloaded content from ${candidate} is too short to be a valid SKILL.md`;
+          continue;
+        }
+        const parsed = parseSkillMarkdown(text);
+        const derivedSlug = normalizeSkillSlug(
+          parsed.name ||
+            candidate
+              .split('/')
+              .filter(Boolean)
+              .slice(-2, -1)[0] ||
+            'remote-skill'
+        );
+        const targetDir = path.join(this.dataDir, 'skills', derivedSlug);
+        fs.mkdirSync(targetDir, { recursive: true });
+        const targetFile = path.join(targetDir, 'SKILL.md');
+        fs.writeFileSync(targetFile, text, 'utf8');
+
+        const skill = await this.upsertUserSkill({
+          rawMarkdown: text,
+          name: parsed.name || derivedSlug,
+        });
+        return { skill, resolvedUrl: candidate };
+      } catch (err) {
+        if (err instanceof Error && err.message.includes('512 KB')) throw err;
+        lastError = err instanceof Error ? err.message : String(err);
+      } finally {
+        clearTimeout(timeout);
+      }
+    }
+    throw new Error(lastError);
   }
 
   loadSkill(name: string): { ok: boolean; skill?: SkillRecord; content: string } {

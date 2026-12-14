@@ -1,3 +1,6 @@
+import type { ClientContextSnapshot } from '../types.js';
+import { scanUntrustedText } from '../policy/engine.js';
+
 const WEEKDAYS = [
   'Sunday',
   'Monday',
@@ -77,4 +80,53 @@ export function buildRuntimeClockBlock(date: Date = new Date()): string {
     `UTC: ${snap.utcIso}`,
     `</current_time>`,
   ].join('\n');
+}
+
+function scrubTelemetryString(raw: string | undefined | null, maxLen = 160): string {
+  if (!raw) return '';
+  const cleaned = scanUntrustedText(raw)
+    .sanitizedText.replace(/[\r\n<>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.slice(0, maxLen);
+}
+
+/**
+ * Formats opt-in browser & client telemetry into a compact, privacy-scrubbed
+ * `<client_environment>` XML block for dynamic per-turn tail injection.
+ * Keeps `messages[0]` immutable for KV-Cache prefix hits while giving the agent
+ * live browser, viewport, theme, locale, connectivity, and recent client error visibility.
+ */
+export function buildClientEnvironmentBlock(ctx?: ClientContextSnapshot | null): string {
+  if (!ctx) return '';
+  const safeUrl = scrubTelemetryString(ctx.pageUrl.split('#')[0]?.split('?')[0], 180);
+  const safeUa = scrubTelemetryString(ctx.userAgent, 180);
+  const safePlatform = scrubTelemetryString(ctx.platform, 64);
+  const safeTz = scrubTelemetryString(ctx.timezone, 64);
+  const safeLang = scrubTelemetryString(ctx.language, 32);
+  const safeView = scrubTelemetryString(ctx.activeView, 32);
+
+  const lines = [
+    `<client_environment>`,
+    `Page: ${safeUrl || 'local'} (view=${safeView || 'chat'}, shell=${ctx.isCloudShell ? 'cloud-shell' : 'local-studio'})`,
+    `Locale & TZ: ${safeLang} / ${safeTz} (offset=${ctx.utcOffsetMinutes}m)`,
+    `Display: ${ctx.viewport.width}x${ctx.viewport.height} @${ctx.viewport.devicePixelRatio}x · theme=${ctx.theme}${ctx.colorScheme ? ` (os=${ctx.colorScheme})` : ''}`,
+    `Client: ${safePlatform || 'unknown'} · online=${ctx.online}${ctx.connectionType ? ` (${scrubTelemetryString(ctx.connectionType, 24)})` : ''} · UA=${safeUa}`,
+  ];
+
+  const diags = (ctx.recentDiagnostics ?? []).slice(-6);
+  if (diags.length > 0) {
+    lines.push(`Recent Client Diagnostics (${diags.length}):`);
+    for (const d of diags) {
+      const msg = scrubTelemetryString(d.message, 180);
+      const src = d.source ? ` [${scrubTelemetryString(d.source, 80)}]` : '';
+      const st = d.status ? ` HTTP ${d.status}` : '';
+      lines.push(`- [${d.kind}${st} @ ${scrubTelemetryString(d.timestamp, 32)}]${src} ${msg}`);
+    }
+  } else {
+    lines.push(`Recent Client Diagnostics: none (0 errors)`);
+  }
+
+  lines.push(`</client_environment>`);
+  return lines.join('\n');
 }

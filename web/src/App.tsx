@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { api } from './lib/api';
+import { installClientDiagnosticListeners } from './lib/client-context';
 import {
   getDaemonPort,
   getPairingToken,
@@ -97,6 +98,7 @@ export const App: React.FC = () => {
   // Capture `#token=...&port=...` synchronously on first mount before any API calls fire
   useMemo(() => {
     initDaemonPairingFromHash();
+    installClientDiagnosticListeners();
   }, []);
 
   const remoteShell = useMemo(() => isRemoteShell(), []);
@@ -823,6 +825,8 @@ export const App: React.FC = () => {
                 onRefreshHealth={refreshHealth}
                 onOpenSettingsSection={handleOpenSettingsSection}
                 profileVersion={profileVersion}
+                theme={theme}
+                activeView={activeTab}
               />
             </div>
           )}

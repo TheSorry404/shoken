@@ -17,6 +17,7 @@ import { ArtifactStore } from './harness/artifacts.js';
 import { ResearchLedgerManager } from './harness/ledger.js';
 import { TaskPlanner } from './harness/planner.js';
 import { FindingsProceedingsEngine } from './harness/proceedings.js';
+import { SubagentWorkspaceManager } from './harness/subagent.js';
 import { HarnessRuntime } from './harness/runtime.js';
 import { EvalRunner } from './eval/runner.js';
 
@@ -41,6 +42,7 @@ export interface ShokenApp {
   ledger: ResearchLedgerManager;
   planner: TaskPlanner;
   proceedings: FindingsProceedingsEngine;
+  subagents: SubagentWorkspaceManager;
   runtime: HarnessRuntime;
   evalRunner: EvalRunner;
   getProviderConfig: () => ProviderConfig;
@@ -86,6 +88,7 @@ export function getDefaultProviderConfig(): ProviderConfig {
     ragTokenBudget: 8000,
     memoryGateThreshold: 0.58,
     strictPolicy: true,
+    shareBrowserContext: true,
   };
 }
 
@@ -210,6 +213,11 @@ export async function createShokenApp(options: {
   const skills = new SkillManager(db, embeddings, rootDir, workspaceDir, dataDir, includeExternalSkills);
   skills.attachNamer(skillNamer);
   await skills.syncFromDisk();
+  if (!isTempOrMemoryDb) {
+    skills.startWatching();
+  }
+
+  const subagents = new SubagentWorkspaceManager(db, workspaceDir, dataDir, getProviderConfig);
 
   const runtime = new HarnessRuntime(
     db,
@@ -222,7 +230,8 @@ export async function createShokenApp(options: {
     ledger,
     planner,
     proceedings,
-    skills
+    skills,
+    subagents
   );
   const evalRunner = new EvalRunner(db, runtime, getProviderConfig, workspaceDir, ledger, proceedings);
 
@@ -257,11 +266,13 @@ export async function createShokenApp(options: {
     ledger,
     planner,
     proceedings,
+    subagents,
     runtime,
     evalRunner,
     getProviderConfig,
     updateProviderConfig,
     close: () => {
+      skills.stopWatching();
       mcp.closeAll();
       db.close();
     },

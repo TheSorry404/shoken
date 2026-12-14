@@ -53,6 +53,92 @@ export interface SkillDirectoryStatus {
   skillCount: number;
 }
 
+export interface SkillWatcherStatus {
+  watching: boolean;
+  watchedDirCount: number;
+  lastSyncAt: string | null;
+}
+
+export interface ClientDiagnosticEvent {
+  kind: 'error' | 'unhandledrejection' | 'console_error' | 'http_error';
+  message: string;
+  source?: string;
+  status?: number;
+  timestamp: string;
+}
+
+export interface ClientContextSnapshot {
+  capturedAt: string;
+  language: string;
+  languages?: string[];
+  timezone: string;
+  utcOffsetMinutes: number;
+  theme: 'paper' | 'obsidian';
+  colorScheme?: 'light' | 'dark' | 'no-preference';
+  viewport: { width: number; height: number; devicePixelRatio: number };
+  platform: string;
+  userAgent: string;
+  online: boolean;
+  connectionType?: string;
+  isCloudShell: boolean;
+  pageUrl: string;
+  activeView: string;
+  activeSessionId?: string | null;
+  permissionMode?: PermissionMode;
+  executionMode?: ExecutionMode;
+  recentDiagnostics?: ClientDiagnosticEvent[];
+}
+
+export interface MemoryConflictPair {
+  id: string;
+  memoryA: MemoryEntry;
+  memoryB: MemoryEntry;
+  similarity: number;
+  reason: string;
+}
+
+export interface FreeformMemoryIngestResult {
+  mode: 'llm' | 'heuristic';
+  created: MemoryEntry[];
+  skippedDuplicates: Array<{
+    title: string;
+    existingId: string;
+    existingTitle: string;
+    similarity: number;
+  }>;
+  blockedInjections: Array<{
+    excerpt: string;
+    signals: string[];
+  }>;
+  conflicts: MemoryConflictPair[];
+  escapedTagsCount: number;
+  secretsRedactedCount: number;
+}
+
+export interface SubagentFileDiff {
+  path: string;
+  status: 'added' | 'modified' | 'deleted';
+  additions: number;
+  deletions: number;
+  unifiedDiff: string;
+}
+
+export interface SubagentRunRecord {
+  id: string;
+  parentSessionId: string;
+  parentRunId: string | null;
+  title: string;
+  prompt: string;
+  status: 'running' | 'completed' | 'failed' | 'applied' | 'discarded';
+  sandboxDir: string;
+  summary: string | null;
+  error: string | null;
+  diffs: SubagentFileDiff[];
+  appliedFiles: string[];
+  createdAt: string;
+  completedAt: string | null;
+}
+
 export interface SkillRecord {
   id: string;
   name: string;
@@ -103,6 +189,7 @@ export interface RunOptions {
   enableRag: boolean;
   enableMemory: boolean;
   enableSkills?: boolean;
+  forcedSkills?: string[];
   strictPolicy: boolean;
   maxSteps: number;
   executionMode?: ExecutionMode;
@@ -544,6 +631,7 @@ export interface SettingsPayload {
   ragTokenBudget: number;
   memoryGateThreshold: number;
   strictPolicy: boolean;
+  shareBrowserContext?: boolean;
 }
 
 export interface RagIngestResult {

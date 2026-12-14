@@ -86,20 +86,20 @@ CLI (`shoken web [--cloud | --tls-cert --tls-key] | run | eval | ingest | mcp`)
    - KV-cache-safe dynamic `<current_time>` injection (local ISO, weekday, timezone, UTC) keeps temporal awareness sharp without breaking prefix caching.
    - Full UI localization across 8 languages (`zh-CN`, `zh-TW`, `en-US`, `ja-JP`, `ko-KR`, `fr-FR`, `de-DE`, `es-ES`) with browser-language auto-detection on first launch.
 
-## Roadmap & TODO
+## Roadmap & Status
 
-- [ ] **Freeform Memory Ingestion & Auto-Atomization**: Allow users to enter freeform notes, rules, or background context directly; a background pipeline automatically segments, normalizes/escapes (with OWASP LLM01 sanitization), deduplicates, classifies tiers (`episodic` / `semantic` / `procedural`), and commits atomic entries into the Verifier-Gated Memory store.
-- [ ] **Explicit Multi-Skill Pinning (`/` & `@`) in Chat Composer**: Allow users in the Web Studio chat composer to manually select or `@`-mention one or more skills as pinned chips, forcing the harness to inject their full Level-2 instructions and require the model to answer/act following the selected skills.
-- [ ] **Richer Browser & Client Context for Diagnostics**: Provide structured, privacy-scoped browser/client environment signals to the agent (client timezone & locale, viewport/device profile, active theme & view state, recent UI console/network diagnostics, and optional browser page context) to improve troubleshooting and context-aware answers.
-- [ ] **Memory Conflict Resolution & Provenance Diff UI**: Surface contradicting or superseding memory entries with one-click merge, archive, or decay controls in the Memory Cortex view.
-- [ ] **Skill File Watcher & One-Click Git/Registry Import**: Watch registered local skill directories for live hot-reload without manual rescanning, and support importing verified `SKILL.md` bundles directly from Git repositories.
-- [ ] **Cross-Session Sub-Agent Workspace Isolation**: Support spawning scoped parallel worker runs with isolated workspace overlays and auditable diff review before landing changes.
+- [x] **Freeform Memory Ingestion & Auto-Atomization**: Paste raw notes, preferences, or rules directly; a background pipeline automatically segments, escapes prompt-boundary XML tags, redacts secrets, enforces OWASP LLM01 injection guards, deduplicates, flags conflicts, classifies tiers (`episodic` / `semantic` / `procedural`), and commits atomic vectors.
+- [x] **Explicit Multi-Skill Pinning (`/` & `@`) in Chat Composer**: Select or `@`/`/`-mention one or more skills as pinned chips in the Web Studio composer (with keyboard navigation & searchable multi-select popover), injecting `<mandatory_skills_directive>` and full Level-2 `SKILL.md` instructions unconditionally.
+- [x] **Richer Browser & Client Context for Diagnostics**: Opt-in, privacy-scrubbed `<client_environment>` telemetry (viewport, timezone, theme, locale, connectivity, studio view, and recent console/network/window error ring buffer — with `#token` and API keys stripped) injected dynamically without busting KV-Cache.
+- [x] **Memory Conflict Resolution & Provenance Diff UI**: Surfaces contradicting active memory entries side-by-side in Memory Cortex with one-click **Keep A**, **Keep B**, **Merge**, or **Dismiss** resolution.
+- [x] **Skill File Watcher & One-Click Git/Registry Import**: Debounced live `fs.watch` hot-reload across registered local skill directories plus HTTPS GitHub repo/tree/blob `SKILL.md` importer with SSRF protection and OWASP LLM01 scanning.
+- [x] **Cross-Session Sub-Agent Workspace Isolation**: Spawn scoped workers in filesystem-isolated copies of the workspace (`shoken__spawn_subagent` or UI drawer), inspect line-by-line unified diffs, and explicitly **Apply** or **Discard** before touching the main workspace.
 
 ## Verification & Testing
 
 ```bash
 npm run typecheck   # Strict TypeScript check across backend + frontend
-npm test            # 23 end-to-end integration tests (MCP, Hybrid RAG, Memory Gate, HITL, Safety Judge, Skills, Clock, PNA/CORS, Forking, Eval 8/8)
+npm test            # 28 end-to-end integration tests (MCP, Hybrid RAG, Memory Atomizer & Conflicts, HITL, Safety Judge, Multi-Skill Pinning, Client Telemetry, Sub-Agent Sandboxes, PNA/CORS, Forking, Eval 8/8)
 ```
 
 ## Tech Stack

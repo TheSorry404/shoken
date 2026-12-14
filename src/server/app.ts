@@ -349,6 +349,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
       sessionId: parsed.sessionId,
       prompt: parsed.prompt,
       options: parsed.options,
+      clientContext: parsed.clientContext,
     });
     return c.json({ run }, 201);
   });
@@ -641,6 +642,41 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     return c.json({ threshold, ...result });
   });
 
+  api.post('/api/memory/ingest-freeform', async (c) => {
+    const body = z
+      .object({
+        rawText: z.string().min(1).max(20000),
+        defaultPinned: z.boolean().optional(),
+        tags: z.array(z.string().max(40)).max(8).optional(),
+      })
+      .parse(await c.req.json());
+    const result = await app.memory.ingestFreeformMemory(body.rawText, {
+      cfg: app.getProviderConfig(),
+      defaultPinned: body.defaultPinned,
+      tags: body.tags,
+    });
+    return c.json(result, 201);
+  });
+
+  api.get('/api/memory/conflicts', (c) => {
+    return c.json({ conflicts: app.memory.listMemoryConflicts() });
+  });
+
+  api.post('/api/memory/conflicts/resolve', async (c) => {
+    const body = z
+      .object({
+        memoryAId: z.string().min(1),
+        memoryBId: z.string().min(1),
+        action: z.enum(['keep_a', 'keep_b', 'merge', 'dismiss']),
+        mergedTitle: z.string().max(120).optional(),
+        mergedContent: z.string().max(4000).optional(),
+      })
+      .parse(await c.req.json());
+    const res = await app.memory.resolveMemoryConflict(body);
+    if (!res.ok) return c.json({ error: 'Memory entries not found' }, 404);
+    return c.json(res);
+  });
+
   // ---- MCP Hub ----
   api.get('/api/mcp/servers', (c) => {
     const sanitized = app.mcp.listStatuses().map((s) => ({
@@ -832,6 +868,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
         ragTokenBudget: z.number().int().min(200).max(128000).optional(),
         memoryGateThreshold: z.number().min(0.2).max(0.95).optional(),
         strictPolicy: z.boolean().optional(),
+        shareBrowserContext: z.boolean().optional(),
       })
       .parse(await c.req.json());
 
@@ -1123,6 +1160,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     return c.json({
       skills,
       directories: app.skills.listRegisteredDirectories(),
+      watcher: app.skills.getWatcherStatus(),
       stats: {
         total: skills.length,
         enabled: skills.filter((s) => s.enabled).length,
@@ -1130,6 +1168,59 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
         quarantined: skills.filter((s) => s.securityStatus === 'quarantined').length,
       },
     });
+  });
+
+  api.post('/api/skills/import-git', async (c) => {
+    const body = z
+      .object({
+        url: z.string().min(8).max(500),
+      })
+      .parse(await c.req.json());
+    try {
+      const { skill, resolvedUrl } = await app.skills.importFromGitUrl(body.url);
+      const [enriched] = app.skillNamer.enrichSkills([skill]);
+      return c.json({ skill: enriched ?? skill, resolvedUrl }, 201);
+    } catch (err) {
+      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+    }
+  });
+
+  // ---- Isolated Sub-Agent Workspace Sandboxes ----
+  api.get('/api/subagents', (c) => {
+    const sessionId = c.req.query('sessionId') || undefined;
+    return c.json({ subagents: app.subagents.listRuns(sessionId) });
+  });
+
+  api.post('/api/subagents', async (c) => {
+    const body = z
+      .object({
+        sessionId: z.string().min(1),
+        parentRunId: z.string().nullable().optional(),
+        title: z.string().max(100).optional(),
+        prompt: z.string().min(2).max(4000),
+        maxSteps: z.number().int().min(2).max(10).optional(),
+      })
+      .parse(await c.req.json());
+    const subagent = await app.subagents.spawnIsolatedWorker({
+      parentSessionId: body.sessionId,
+      parentRunId: body.parentRunId ?? null,
+      title: body.title,
+      prompt: body.prompt,
+      maxSteps: body.maxSteps,
+    });
+    return c.json({ subagent }, 201);
+  });
+
+  api.post('/api/subagents/:id/apply', (c) => {
+    const res = app.subagents.applySubagentDiff(c.req.param('id'));
+    if (!res.ok) return c.json({ error: res.error || 'Failed to apply diff' }, 400);
+    return c.json(res);
+  });
+
+  api.post('/api/subagents/:id/discard', (c) => {
+    const res = app.subagents.discardSubagent(c.req.param('id'));
+    if (!res.ok) return c.json({ error: res.error || 'Failed to discard sandbox' }, 400);
+    return c.json(res);
   });
 
   api.post('/api/skills/rename', async (c) => {

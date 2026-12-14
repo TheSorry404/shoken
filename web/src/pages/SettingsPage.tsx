@@ -25,6 +25,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { captureClientContext } from '../lib/client-context';
 import { SUPPORTED_LANGUAGES, translateFormat, useI18n } from '../lib/i18n';
 import { ROLE_PRESETS, USE_CASE_OPTIONS } from '../lib/onboarding';
 import { PROVIDER_PRESETS } from '../lib/providers';
@@ -1156,6 +1157,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                           enableObservationMasking: settings.enableObservationMasking ?? true,
                           artifactOffloadChars: settings.artifactOffloadChars ?? 1400,
                           deferredToolLoading: settings.deferredToolLoading ?? false,
+                          shareBrowserContext: settings.shareBrowserContext ?? true,
                         },
                         bi('已保存推理参数', 'Saved')
                       )
@@ -1424,6 +1426,38 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                         checked={settings.deferredToolLoading ?? false}
                         label={bi('按需加载 MCP 工具定义', 'Deferred Tool Loading')}
                         onChange={(next) => setSettings({ ...settings, deferredToolLoading: next })}
+                      />
+                    </div>
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="space-y-1 min-w-0">
+                        <div className="text-[13px] font-medium">
+                          {bi('共享浏览器与诊断上下文', 'Share Browser Diagnostic Context')}
+                        </div>
+                        <div className="text-[11.5px] text-[var(--ink-muted)]">
+                          {bi(
+                            '随对话附带视口尺寸、时区、主题、网络与最近前端报错（已自动脱敏令牌）',
+                            'Include viewport, timezone, theme, connectivity & recent client errors (tokens scrubbed)'
+                          )}
+                        </div>
+                        {(settings.shareBrowserContext ?? true) && (() => {
+                          const snap = captureClientContext({ theme, activeView: 'settings' });
+                          return (
+                            <div className="font-mono-tech text-[11px] text-[var(--ink-muted)] pt-0.5 truncate">
+                              {snap.viewport.width}×{snap.viewport.height} · {snap.timezone} · {snap.theme} ·{' '}
+                              {tf('{count} 条近期异常', '{count} recent error(s)', {
+                                count: snap.recentDiagnostics?.length ?? 0,
+                              })}
+                            </div>
+                          );
+                        })()}
+                      </div>
+                      <ToggleSwitch
+                        checked={settings.shareBrowserContext ?? true}
+                        label={bi('共享浏览器与诊断上下文', 'Share Browser Diagnostic Context')}
+                        onChange={(next) => {
+                          setSettings({ ...settings, shareBrowserContext: next });
+                          void persistSettings({ shareBrowserContext: next }, bi('已更新浏览器上下文开关', 'Updated'));
+                        }}
                       />
                     </div>
                     <div className="flex items-center justify-between gap-4 pt-1">

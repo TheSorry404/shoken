@@ -7,8 +7,10 @@ import {
   FileCode2,
   FileUp,
   FolderOpen,
+  Globe,
   Pin,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   Sparkles,
@@ -18,7 +20,13 @@ import {
 import { api } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 import { ToggleSwitch } from './ToggleSwitch';
-import type { SkillDirectoryStatus, SkillMatchResult, SkillRecord, SkillSource } from '../lib/types';
+import type {
+  SkillDirectoryStatus,
+  SkillMatchResult,
+  SkillRecord,
+  SkillSource,
+  SkillWatcherStatus,
+} from '../lib/types';
 
 interface SkillsPanelProps {
   onRefreshHealth: () => void;
@@ -31,6 +39,7 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({ onRefreshHealth, onNot
   const { lang, bi, tf } = useI18n();
   const [skills, setSkills] = useState<SkillRecord[]>([]);
   const [directories, setDirectories] = useState<SkillDirectoryStatus[]>([]);
+  const [watcher, setWatcher] = useState<SkillWatcherStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [reloading, setReloading] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -57,8 +66,9 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({ onRefreshHealth, onNot
 
   // New / Import SKILL.md Modal
   const [showModal, setShowModal] = useState(false);
-  const [modalTab, setModalTab] = useState<'import' | 'form'>('import');
+  const [modalTab, setModalTab] = useState<'import' | 'git' | 'form'>('import');
   const [rawMarkdown, setRawMarkdown] = useState('');
+  const [gitUrl, setGitUrl] = useState('');
   const [draggingFile, setDraggingFile] = useState(false);
   const [formName, setFormName] = useState('');
   const [formDesc, setFormDesc] = useState('');
@@ -75,6 +85,7 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({ onRefreshHealth, onNot
       const res = await api.listSkills(lang);
       setSkills(res.skills);
       setDirectories(res.directories ?? []);
+      setWatcher(res.watcher ?? null);
     } finally {
       setLoading(false);
     }
@@ -250,6 +261,15 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({ onRefreshHealth, onNot
         onRefreshHealth();
         setExpandedName(res.skill.name);
         onNotify(tf('已导入技能 {name}', 'Imported skill {name}', { name: res.skill.name }));
+      } else if (modalTab === 'git') {
+        if (!gitUrl.trim()) return;
+        const res = await api.importSkillFromGit(gitUrl.trim());
+        setGitUrl('');
+        setShowModal(false);
+        await loadSkills();
+        onRefreshHealth();
+        setExpandedName(res.skill.name);
+        onNotify(tf('已从远端导入技能 {name}', 'Imported skill {name} from remote URL', { name: res.skill.name }));
       } else {
         if (!formName.trim() || !formBody.trim()) return;
         const triggers = formTriggers
@@ -289,7 +309,18 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({ onRefreshHealth, onNot
     <div className="space-y-5 animate-view-in">
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div className="space-y-1">
-          <h1 className="text-[20px] font-semibold">{bi('技能库', 'Skill Library')}</h1>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-[20px] font-semibold">{bi('技能库', 'Skill Library')}</h1>
+            {watcher?.watching && (
+              <span
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[var(--accent-ok-soft)] text-[var(--accent-ok)] font-medium"
+                title={bi('文件变更自动热重载已开启', 'Live file watcher enabled for automatic hot-reload')}
+              >
+                <Radio className="w-3 h-3" />
+                {tf('热监听 · {count} 目录', 'Live Watch · {count} dirs', { count: watcher.watchedDirCount })}
+              </span>
+            )}
+          </div>
           <p className="text-[13px] text-[var(--ink-secondary)] m-0">
             {bi(
               '兼容开放 SKILL.md 规范；自动发现主流 Agent 技能目录，并在推理中按需渐进加载。',
@@ -767,6 +798,18 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({ onRefreshHealth, onNot
                 </button>
                 <button
                   type="button"
+                  onClick={() => setModalTab('git')}
+                  className={`px-3 py-1 rounded-lg cursor-pointer transition inline-flex items-center gap-1 ${
+                    modalTab === 'git'
+                      ? 'bg-[var(--bg-surface)] text-[var(--ink-primary)] font-medium'
+                      : 'text-[var(--ink-muted)]'
+                  }`}
+                >
+                  <Globe className="w-3 h-3" />
+                  {bi('Git / URL 导入', 'Git / URL')}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setModalTab('form')}
                   className={`px-3 py-1 rounded-lg cursor-pointer transition ${
                     modalTab === 'form'
@@ -826,6 +869,35 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({ onRefreshHealth, onNot
                     placeholder={'---\nname: my-workflow\ndescription: Brief workflow summary. Use when ...\ntriggers: keyword1, keyword2\n---\n\n# My Workflow\n1. ...'}
                     className="w-full p-3 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] font-mono-tech text-[12px] leading-relaxed focus:outline-none"
                   />
+                </div>
+              ) : modalTab === 'git' ? (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-[12.5px] text-[var(--ink-secondary)] mb-1.5">
+                      {bi('GitHub 仓库 / SKILL.md 链接（仅 HTTPS）', 'GitHub Repo or Raw SKILL.md URL (HTTPS)')}
+                    </label>
+                    <input
+                      type="url"
+                      value={gitUrl}
+                      onChange={(e) => setGitUrl(e.target.value)}
+                      placeholder="https://github.com/owner/repo/blob/main/skills/my-skill/SKILL.md"
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] font-mono-tech text-[12.5px] focus:outline-none focus:border-[var(--border-strong)]"
+                    />
+                  </div>
+                  <div className="rounded-xl p-3 bg-[var(--bg-recessed)]/70 text-[12px] text-[var(--ink-secondary)] leading-relaxed space-y-1">
+                    <div>
+                      {bi(
+                        '支持直接粘贴 GitHub 仓库首页、目录树（/tree/...）或文件链接（/blob/.../SKILL.md）。',
+                        'Supports GitHub repo roots, tree directories (/tree/...), blob paths (/blob/.../SKILL.md), or raw HTTPS URLs.'
+                      )}
+                    </div>
+                    <div className="text-[var(--ink-muted)]">
+                      {bi(
+                        '下载后自动执行 OWASP LLM01 注入扫描与 SSRF 校验，并写入本地技能目录。',
+                        'Automatically validates against SSRF and scans via OWASP LLM01 guard before installing locally.'
+                      )}
+                    </div>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -906,11 +978,19 @@ export const SkillsPanel: React.FC<SkillsPanelProps> = ({ onRefreshHealth, onNot
                   onClick={() => void handleCreateSubmit()}
                   disabled={
                     saving ||
-                    (modalTab === 'import' ? !rawMarkdown.trim() : !formName.trim() || !formBody.trim())
+                    (modalTab === 'import'
+                      ? !rawMarkdown.trim()
+                      : modalTab === 'git'
+                        ? !gitUrl.trim()
+                        : !formName.trim() || !formBody.trim())
                   }
                   className="px-4 py-2 rounded-xl text-[13px] font-medium bg-[var(--ink-primary)] text-[var(--bg-surface)] disabled:opacity-40 btn-press cursor-pointer"
                 >
-                  {saving ? bi('保存中...', 'Saving...') : bi('保存技能', 'Save Skill')}
+                  {saving
+                    ? bi('处理中...', 'Saving...')
+                    : modalTab === 'git'
+                      ? bi('拉取并导入', 'Fetch & Import')
+                      : bi('保存技能', 'Save Skill')}
                 </button>
               </div>
             </div>

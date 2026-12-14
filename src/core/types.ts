@@ -58,6 +58,7 @@ export interface ProviderConfig {
   ragTokenBudget: number;
   memoryGateThreshold: number;
   strictPolicy: boolean;
+  shareBrowserContext?: boolean;
 }
 
 export interface SavedProviderProfile {
@@ -203,6 +204,32 @@ export interface MemoryGateEvaluation {
   reason: string;
 }
 
+export interface MemoryConflictPair {
+  id: string;
+  memoryA: MemoryEntry;
+  memoryB: MemoryEntry;
+  similarity: number;
+  reason: string;
+}
+
+export interface FreeformMemoryIngestResult {
+  mode: 'llm' | 'heuristic';
+  created: MemoryEntry[];
+  skippedDuplicates: Array<{
+    title: string;
+    existingId: string;
+    existingTitle: string;
+    similarity: number;
+  }>;
+  blockedInjections: Array<{
+    excerpt: string;
+    signals: string[];
+  }>;
+  conflicts: MemoryConflictPair[];
+  escapedTagsCount: number;
+  secretsRedactedCount: number;
+}
+
 export type McpTransport = 'stdio' | 'http';
 
 export interface McpServerConfig {
@@ -325,10 +352,69 @@ export interface SkillActivationRecord {
   activatedAt: string;
 }
 
+export interface ClientDiagnosticEvent {
+  kind: 'error' | 'unhandledrejection' | 'console_error' | 'http_error';
+  message: string;
+  source?: string;
+  status?: number;
+  timestamp: string;
+}
+
+export interface ClientContextSnapshot {
+  capturedAt: string;
+  language: string;
+  languages?: string[];
+  timezone: string;
+  utcOffsetMinutes: number;
+  theme: 'paper' | 'obsidian';
+  colorScheme?: 'light' | 'dark' | 'no-preference';
+  viewport: {
+    width: number;
+    height: number;
+    devicePixelRatio: number;
+  };
+  platform: string;
+  userAgent: string;
+  online: boolean;
+  connectionType?: string;
+  isCloudShell: boolean;
+  pageUrl: string;
+  activeView: string;
+  activeSessionId?: string | null;
+  permissionMode?: PermissionMode;
+  executionMode?: ExecutionMode;
+  recentDiagnostics?: ClientDiagnosticEvent[];
+}
+
+export interface SubagentFileDiff {
+  path: string;
+  status: 'added' | 'modified' | 'deleted';
+  additions: number;
+  deletions: number;
+  unifiedDiff: string;
+}
+
+export interface SubagentRunRecord {
+  id: string;
+  parentSessionId: string;
+  parentRunId: string | null;
+  title: string;
+  prompt: string;
+  status: 'running' | 'completed' | 'failed' | 'applied' | 'discarded';
+  sandboxDir: string;
+  summary: string | null;
+  error: string | null;
+  diffs: SubagentFileDiff[];
+  appliedFiles: string[];
+  createdAt: string;
+  completedAt: string | null;
+}
+
 export interface RunOptions {
   enableRag: boolean;
   enableMemory: boolean;
   enableSkills?: boolean;
+  forcedSkills?: string[];
   strictPolicy: boolean;
   maxSteps: number;
   executionMode?: ExecutionMode;
@@ -648,14 +734,55 @@ export interface HarnessStreamEvent {
   payload: unknown;
 }
 
+export const ClientContextSchema = z
+  .object({
+    capturedAt: z.string().max(64),
+    language: z.string().max(32),
+    languages: z.array(z.string().max(32)).max(8).optional(),
+    timezone: z.string().max(64),
+    utcOffsetMinutes: z.number().int().min(-840).max(840),
+    theme: z.enum(['paper', 'obsidian']),
+    colorScheme: z.enum(['light', 'dark', 'no-preference']).optional(),
+    viewport: z.object({
+      width: z.number().int().min(0).max(16384),
+      height: z.number().int().min(0).max(16384),
+      devicePixelRatio: z.number().min(0.25).max(8),
+    }),
+    platform: z.string().max(80),
+    userAgent: z.string().max(300),
+    online: z.boolean(),
+    connectionType: z.string().max(32).optional(),
+    isCloudShell: z.boolean(),
+    pageUrl: z.string().max(240),
+    activeView: z.string().max(48),
+    activeSessionId: z.string().max(64).nullable().optional(),
+    permissionMode: z.enum(['read_only', 'ask', 'auto_safe', 'full_access']).optional(),
+    executionMode: z.enum(['auto', 'react', 'plan_execute', 'findings_first']).optional(),
+    recentDiagnostics: z
+      .array(
+        z.object({
+          kind: z.enum(['error', 'unhandledrejection', 'console_error', 'http_error']),
+          message: z.string().max(320),
+          source: z.string().max(160).optional(),
+          status: z.number().int().min(100).max(599).optional(),
+          timestamp: z.string().max(64),
+        })
+      )
+      .max(10)
+      .optional(),
+  })
+  .optional();
+
 export const CreateRunInputSchema = z.object({
   sessionId: z.string().optional(),
   prompt: z.string().min(1, 'Prompt is required'),
+  clientContext: ClientContextSchema,
   options: z
     .object({
       enableRag: z.boolean().default(true),
       enableMemory: z.boolean().default(true),
       enableSkills: z.boolean().default(true),
+      forcedSkills: z.array(z.string().min(1).max(80)).max(8).optional(),
       strictPolicy: z.boolean().default(true),
       maxSteps: z.number().int().min(1).max(500).optional(),
       executionMode: z.enum(['auto', 'react', 'plan_execute', 'findings_first']).optional(),
@@ -679,6 +806,7 @@ export const ForkRunInputSchema = z.object({
       enableRag: z.boolean().optional(),
       enableMemory: z.boolean().optional(),
       enableSkills: z.boolean().optional(),
+      forcedSkills: z.array(z.string().min(1).max(80)).max(8).optional(),
       strictPolicy: z.boolean().optional(),
       maxSteps: z.number().int().min(1).max(500).optional(),
       executionMode: z.enum(['auto', 'react', 'plan_execute', 'findings_first']).optional(),

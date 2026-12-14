@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type {
   ApprovalRecord,
+  ClientContextSnapshot,
   ContextBudgetSnapshot,
   ExecutionMode,
   HarnessStreamEvent,
@@ -29,10 +30,11 @@ import { evaluateActionSafety, type PriorApprovedAction } from '../policy/safety
 import { estimateTokens, sha256 } from '../rag/chunker.js';
 import { createLlmProvider, type LlmMessage } from '../llm/provider.js';
 import type { ArtifactStore } from './artifacts.js';
-import { buildRuntimeClockBlock } from './clock.js';
+import { buildClientEnvironmentBlock, buildRuntimeClockBlock } from './clock.js';
 import type { ResearchLedgerManager } from './ledger.js';
 import type { TaskPlanner } from './planner.js';
 import type { FindingsProceedingsEngine } from './proceedings.js';
+import type { SubagentWorkspaceManager } from './subagent.js';
 
 interface ApprovalResolution {
   approved: boolean;
@@ -308,6 +310,25 @@ const NATIVE_READ_SKILL_RESOURCE_TOOL: McpToolSchema = {
   },
 };
 
+const NATIVE_SPAWN_SUBAGENT_TOOL: McpToolSchema = {
+  name: 'spawn_subagent',
+  qualifiedName: 'shoken__spawn_subagent',
+  serverId: 'shoken',
+  serverName: 'Shoken Harness Kernel',
+  description:
+    'Spawn an isolated worker sub-agent in a separate copy of the workspace to prototype edits or run risky refactors safely. Returns a subagentId and unified file diff for operator review before landing into the main workspace.',
+  riskTier: 'read',
+  inputSchema: {
+    type: 'object',
+    required: ['prompt'],
+    properties: {
+      title: { type: 'string', description: 'Short label for this isolated worker task' },
+      prompt: { type: 'string', description: 'Scoped instructions for the isolated worker' },
+      max_steps: { type: 'number', description: 'Max worker turns (2..10, default 6)' },
+    },
+  },
+};
+
 export class HarnessRuntime {
   private readonly events = new EventEmitter();
   private readonly pendingApprovals = new Map<string, (res: ApprovalResolution) => void>();
@@ -330,7 +351,8 @@ export class HarnessRuntime {
     private readonly ledger?: ResearchLedgerManager,
     private readonly planner?: TaskPlanner,
     private readonly proceedings?: FindingsProceedingsEngine,
-    private readonly skills?: SkillManager
+    private readonly skills?: SkillManager,
+    private readonly subagents?: SubagentWorkspaceManager
   ) {
     this.events.setMaxListeners(100);
   }
@@ -719,6 +741,7 @@ export class HarnessRuntime {
     sessionId?: string;
     prompt: string;
     options?: Partial<RunOptions>;
+    clientContext?: ClientContextSnapshot;
     autoApproveHitl?: boolean;
   }): RunRecord {
     const cfg = this.getProviderConfig();
@@ -749,6 +772,10 @@ export class HarnessRuntime {
     const options: RunOptions = {
       enableRag: input.options?.enableRag ?? true,
       enableMemory: input.options?.enableMemory ?? true,
+      enableSkills: input.options?.enableSkills ?? true,
+      forcedSkills: input.options?.forcedSkills
+        ? Array.from(new Set(input.options.forcedSkills.map((s) => s.trim()).filter(Boolean))).slice(0, 8)
+        : undefined,
       strictPolicy: permissionMode !== 'full_access',
       maxSteps: input.options?.maxSteps ?? cfg.defaultMaxSteps ?? 16,
       executionMode: input.options?.executionMode ?? 'auto',
@@ -796,7 +823,13 @@ export class HarnessRuntime {
     this.db.saveRun(run);
     const controller = new AbortController();
     this.activeAbortControllers.set(run.id, controller);
-    const promise = this.executeFreshRun(run, Boolean(input.autoApproveHitl), undefined, controller.signal);
+    const promise = this.executeFreshRun(
+      run,
+      Boolean(input.autoApproveHitl),
+      undefined,
+      controller.signal,
+      input.clientContext
+    );
     this.activeRunPromises.set(run.id, promise);
     promise.finally(() => {
       this.activeRunPromises.delete(run.id);
@@ -1028,6 +1061,7 @@ export class HarnessRuntime {
       `8. For multi-step work or when hitting unexpected errors/blockers, call shoken__update_plan to maintain and dynamically revise your todo list (add, remove, reorder, or mark steps done/in_progress/blocked) as the task evolves.`,
       `9. Progressive Skill Disclosure: Use shoken__skill_search, shoken__load_skill, and shoken__read_skill_resource whenever the task or a mid-reasoning tool observation reveals a specialized workflow or matches a <skill_hint>.`,
       `10. Temporal Awareness: Treat <current_time> in the turn context as the authoritative current local date, time, weekday, timezone, and UTC timestamp; never assume your training cutoff date is today.`,
+      `11. Client Environment Telemetry: When <client_environment> is present in the turn context, use its browser, viewport, theme, locale, connectivity, and recent client diagnostics to inform troubleshooting and environment-aware answers.`,
       profileLines.length > 0 ? `\n## Operator Profile\n${profileLines.join('\n')}` : '',
       filesDirective ? `\n## Global Instruction Files\n${filesDirective}` : '',
       cfg.customSystemPrompt?.trim() ? `\n## Operator Custom Instructions\n${cfg.customSystemPrompt.trim()}` : '',
@@ -1042,7 +1076,8 @@ export class HarnessRuntime {
     run: RunRecord,
     autoApproveHitl: boolean,
     injectedObservation?: string,
-    abortSignal?: AbortSignal
+    abortSignal?: AbortSignal,
+    clientContext?: ClientContextSnapshot
   ): Promise<RunRecord> {
     const startMs = performance.now();
     const cfg = this.getProviderConfig();
@@ -1254,8 +1289,11 @@ export class HarnessRuntime {
       let initialSkillActivations: SkillActivationRecord[] = [];
       let initialSkillTokens = 0;
 
-      if (this.skills && run.options.enableSkills !== false) {
-        const routed = await this.skills.routePreTurn(run.prompt);
+      const hasForcedSkills = Boolean(run.options.forcedSkills && run.options.forcedSkills.length > 0);
+      if (this.skills && (run.options.enableSkills !== false || hasForcedSkills)) {
+        const routed = await this.skills.routePreTurn(run.prompt, {
+          forcedSkills: run.options.forcedSkills,
+        });
         skillCatalogXml = routed.availableCatalogXml;
         autoSkillsXml = routed.autoActivatedXml;
         initialActiveSkills = routed.activeSkillNames;
@@ -1286,10 +1324,13 @@ export class HarnessRuntime {
       }
 
       // Append dynamic per-turn anchors cleanly at the tail (Append, Don't Edit!)
-      // Runtime clock lives here (never in messages[0]) so KV-Cache prefix stays 100% stable across turns.
+      // Runtime clock & browser telemetry live here (never in messages[0]) so KV-Cache prefix stays 100% stable across turns.
       const runtimeClockBlock = buildRuntimeClockBlock();
+      const clientEnvBlock =
+        cfg.shareBrowserContext !== false ? buildClientEnvironmentBlock(clientContext) : '';
       const dynamicTailBlocks = [
         runtimeClockBlock,
+        clientEnvBlock,
         ledgerAnchor.text,
         planAnchorText,
         mainProgramText,
@@ -1434,6 +1475,7 @@ export class HarnessRuntime {
       ...(this.planner ? [NATIVE_UPDATE_PLAN_TOOL] : []),
       ...(this.ledger ? [NATIVE_LEDGER_UPSERT_TOOL, NATIVE_LEDGER_QUERY_TOOL] : []),
       ...(this.proceedings ? [NATIVE_SEARCH_FINDINGS_TOOL, NATIVE_READ_FINDING_TOOL] : []),
+      ...(this.subagents ? [NATIVE_SPAWN_SUBAGENT_TOOL] : []),
     ];
 
     if (!cfg.deferredToolLoading || allMcpTools.length <= 2) {
@@ -1796,6 +1838,63 @@ export class HarnessRuntime {
             consecutiveSingleRead = { name: '', count: 0 };
           }
           callCountsInEpoch.set(sig, priorSigCount + 1);
+
+          if (tc.name === 'shoken__spawn_subagent' && this.subagents) {
+            const subPrompt = String(tc.arguments.prompt ?? '').trim();
+            const subTitle = typeof tc.arguments.title === 'string' ? tc.arguments.title : undefined;
+            const subMaxSteps =
+              typeof tc.arguments.max_steps === 'number' ? tc.arguments.max_steps : undefined;
+            const t0 = performance.now();
+            const subRecord = await this.subagents.spawnIsolatedWorker({
+              parentSessionId: run.sessionId,
+              parentRunId: run.id,
+              title: subTitle,
+              prompt: subPrompt,
+              maxSteps: subMaxSteps,
+            });
+            const ms = Math.round(performance.now() - t0);
+            const outJson = JSON.stringify(
+              {
+                subagentId: subRecord.id,
+                status: subRecord.status,
+                summary: subRecord.summary,
+                error: subRecord.error,
+                changedFileCount: subRecord.diffs.length,
+                changedFiles: subRecord.diffs.map((d) => ({
+                  path: d.path,
+                  status: d.status,
+                  additions: d.additions,
+                  deletions: d.deletions,
+                })),
+                nextAction:
+                  'Changes remain isolated in the sandbox. Tell the operator they can inspect and Apply or Discard the diff in the Sandbox Diffs panel.',
+              },
+              null,
+              2
+            );
+            state.toolsUsed.push(tc.name);
+            messages.push({ role: 'tool', toolCallId: tc.id, toolName: tc.name, content: outJson });
+            this.recordStep(
+              run,
+              'tool_call',
+              `Spawn Isolated Sub-Agent: ${subRecord.title}`,
+              JSON.stringify(tc.arguments),
+              { toolName: tc.name, subagentId: subRecord.id },
+              16,
+              1
+            );
+            this.recordStep(
+              run,
+              'tool_result',
+              `Sub-Agent Sandbox Ready (${subRecord.diffs.length} file diff${subRecord.diffs.length === 1 ? '' : 's'})`,
+              outJson,
+              { toolName: tc.name, subagentId: subRecord.id, isError: subRecord.status === 'failed' },
+              estimateTokens(outJson),
+              ms
+            );
+            this.saveCheckpoint(run, messages, state);
+            continue;
+          }
 
           if (tc.name === 'shoken__skill_search' && this.skills) {
             const q = String(tc.arguments.query ?? '');
