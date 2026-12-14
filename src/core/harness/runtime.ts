@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { EventEmitter } from 'node:events';
 import type {
   ApprovalRecord,
@@ -28,7 +29,7 @@ import type { SkillManager } from '../skills/manager.js';
 import { PolicyEngine, scanUntrustedText } from '../policy/engine.js';
 import { evaluateActionSafety, type PriorApprovedAction } from '../policy/safety-judge.js';
 import { estimateTokens, sha256 } from '../rag/chunker.js';
-import { createLlmProvider, type LlmMessage } from '../llm/provider.js';
+import { createLlmProvider, type LlmImageAttachment, type LlmMessage } from '../llm/provider.js';
 import type { ArtifactStore } from './artifacts.js';
 import { buildClientEnvironmentBlock, buildRuntimeClockBlock } from './clock.js';
 import type { ResearchLedgerManager } from './ledger.js';
@@ -1257,6 +1258,18 @@ export class HarnessRuntime {
           cfg,
           ragContext: ragContextText,
           ledgerContext: ledgerAnchor.text,
+          signal: abortSignal,
+          onWireExchange: (ex) => {
+            this.db.addWireExchange({
+              id: `wir_${crypto.randomUUID().slice(0, 10)}`,
+              sessionId: run.sessionId,
+              runId: run.id,
+              turnIndex: -1,
+              purpose: 'chat',
+              ...ex,
+              createdAt: new Date().toISOString(),
+            });
+          },
           onProgress: (kind, title, detail, metadata) => {
             this.recordStep(run, kind as StepKind, title, detail, metadata ?? {}, 24, 2);
           },
@@ -1349,7 +1362,35 @@ export class HarnessRuntime {
           ? `${dynamicTailBlocks.join('\n\n')}\n\n${run.prompt}`
           : run.prompt;
 
-      messages.push({ role: 'user', content: currentUserPayload });
+      // Attach up to 4 multimodal vision images from session uploaded_file ledger entries
+      const attachedVisionImages: LlmImageAttachment[] = [];
+      if (this.ledger) {
+        const uploadedEntries = this.ledger.list(run.sessionId, 'uploaded_file');
+        for (const ent of uploadedEntries) {
+          if (attachedVisionImages.length >= 4) break;
+          if (ent.metrics.isVisionImage !== true) continue;
+          const diskPath = typeof ent.metrics.savedFilePath === 'string' ? ent.metrics.savedFilePath : '';
+          const imgMime = typeof ent.metrics.mimeType === 'string' ? ent.metrics.mimeType : '';
+          if (!diskPath || !imgMime || !fs.existsSync(diskPath)) continue;
+          try {
+            const stat = fs.statSync(diskPath);
+            if (stat.size > 4 * 1024 * 1024) continue;
+            attachedVisionImages.push({
+              filename: ent.title,
+              mimeType: imgMime,
+              base64: fs.readFileSync(diskPath).toString('base64'),
+            });
+          } catch {
+            // Skip unreadable image file
+          }
+        }
+      }
+
+      messages.push({
+        role: 'user',
+        content: currentUserPayload,
+        ...(attachedVisionImages.length > 0 ? { images: attachedVisionImages } : {}),
+      });
 
       if (injectedObservation) {
         messages.push({

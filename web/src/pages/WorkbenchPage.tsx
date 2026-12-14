@@ -77,8 +77,28 @@ interface ThreadItem {
 
 interface DraftFile {
   filename: string;
-  content: string;
+  file: File;
+  sizeBytes: number;
   mimeType: string;
+  previewUrl?: string;
+}
+
+function formatFileSizeShort(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${bytes} B`;
+}
+
+function fileExtBadge(filename: string, mimeType?: string): string {
+  const ext = filename.split('.').pop()?.toLowerCase() ?? '';
+  if (ext === 'pdf' || mimeType === 'application/pdf') return 'PDF';
+  if (['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg', 'avif'].includes(ext) || mimeType?.startsWith('image/')) {
+    return 'IMG';
+  }
+  if (['docx', 'pptx', 'xlsx', 'odt', 'epub'].includes(ext)) return ext.toUpperCase();
+  if (['zip', 'gz', 'tar', 'jar', 'whl'].includes(ext)) return 'ZIP';
+  if (ext && ext.length <= 5 && ext !== filename.toLowerCase()) return ext.toUpperCase();
+  return 'FILE';
 }
 
 interface WorkbenchPageProps {
@@ -174,6 +194,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [handoffing, setHandoffing] = useState(false);
   const [uploadingFiles, setUploadingFiles] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const [draggingOverComposer, setDraggingOverComposer] = useState(false);
   const [copiedRunId, setCopiedRunId] = useState<string | null>(null);
 
@@ -592,35 +613,62 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     [sessionLedger]
   );
 
-  // If on draft New Chat (selectedSessionId === null), stage files locally so sidebar stays spotless until message is sent!
+  // Support ALL file types via binary multipart upload (PDF, Office, images, notebooks, archives, code, binaries up to 25MB)
   const handleUploadFiles = async (fileList: FileList | File[]) => {
     const files = Array.from(fileList);
     if (files.length === 0 || uploadingFiles) return;
     setUploadingFiles(true);
+    setUploadError(null);
+    const MAX_BYTES = 25 * 1024 * 1024;
     try {
-      const payload: DraftFile[] = [];
+      const validFiles: DraftFile[] = [];
+      const rejected: string[] = [];
       for (const f of files) {
-        if (f.size > 5 * 1024 * 1024) continue;
-        const content = await f.text();
-        if (!content.trim()) continue;
-        payload.push({
+        if (f.size === 0) continue;
+        if (f.size > MAX_BYTES) {
+          rejected.push(`${f.name} (>25MB)`);
+          continue;
+        }
+        const mimeType = f.type || 'application/octet-stream';
+        const previewUrl =
+          mimeType.startsWith('image/') && f.size <= 4 * 1024 * 1024
+            ? URL.createObjectURL(f)
+            : undefined;
+        validFiles.push({
           filename: f.name,
-          content,
-          mimeType: f.type || (f.name.endsWith('.md') ? 'text/markdown' : 'text/plain'),
+          file: f,
+          sizeBytes: f.size,
+          mimeType,
+          previewUrl,
         });
       }
-      if (payload.length === 0) return;
+      if (rejected.length > 0) {
+        setUploadError(
+          tf('部分文件超过 25 MB 上限已跳过：{files}', 'Skipped files over 25 MB limit: {files}', {
+            files: rejected.join(', '),
+          })
+        );
+      }
+      if (validFiles.length === 0) return;
 
       if (!selectedSessionId) {
         setDraftFiles((prev) => {
           const seen = new Set(prev.map((p) => p.filename));
-          return [...prev, ...payload.filter((x) => !seen.has(x.filename))];
+          return [...prev, ...validFiles.filter((x) => !seen.has(x.filename))];
         });
       } else {
-        await api.uploadSessionAttachments(selectedSessionId, payload);
+        await api.uploadSessionFiles(
+          selectedSessionId,
+          validFiles.map((v) => v.file)
+        );
+        for (const v of validFiles) {
+          if (v.previewUrl) URL.revokeObjectURL(v.previewUrl);
+        }
         await loadThread(selectedSessionId);
         onRefreshHealth();
       }
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : bi('文件上传解析失败', 'File upload failed'));
     } finally {
       setUploadingFiles(false);
       setOpenMenu(null);
@@ -631,13 +679,20 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     const text = (customPrompt ?? prompt).trim();
     if (!text || submitting) return;
     setSubmitting(true);
+    setUploadError(null);
     setOpenMenu(null);
     try {
       let targetSession = selectedSessionId;
       if (!targetSession && draftFiles.length > 0) {
         const created = await api.createSession(text.slice(0, 48));
         targetSession = created.session.id;
-        await api.uploadSessionAttachments(targetSession, draftFiles);
+        await api.uploadSessionFiles(
+          targetSession,
+          draftFiles.map((d) => d.file)
+        );
+        for (const d of draftFiles) {
+          if (d.previewUrl) URL.revokeObjectURL(d.previewUrl);
+        }
         setDraftFiles([]);
       }
 
@@ -1006,15 +1061,27 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
         ref={attachInputRef}
         type="file"
         multiple
-        accept=".md,.markdown,.txt,.json,.csv,.yaml,.yml,.py,.ts,.tsx,.js,.log,.tex"
         className="hidden"
         onChange={(e) => {
-          if (e.target.files?.length) handleUploadFiles(e.target.files);
+          if (e.target.files?.length) void handleUploadFiles(e.target.files);
           e.target.value = '';
         }}
       />
 
-      {/* 附件芯片（草稿态或已入账附件） */}
+      {uploadError && (
+        <div className="px-2.5 py-1.5 rounded-xl bg-[var(--accent-danger-soft)] text-[var(--accent-danger)] text-[12px] flex items-center justify-between gap-2">
+          <span className="truncate">{uploadError}</span>
+          <button
+            type="button"
+            onClick={() => setUploadError(null)}
+            className="shrink-0 opacity-75 hover:opacity-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* 附件芯片（支持 PDF / Office / 图片 / 压缩包 / 代码 / 任意文件） */}
       {(draftFiles.length > 0 || attachedFiles.length > 0) && (
         <div className="flex flex-wrap gap-1.5 px-1">
           {draftFiles.map((df) => (
@@ -1022,11 +1089,27 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
               key={df.filename}
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-recessed)] text-[12px] text-[var(--ink-secondary)]"
             >
-              <FileText className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+              {df.previewUrl ? (
+                <img
+                  src={df.previewUrl}
+                  alt={df.filename}
+                  className="w-4 h-4 rounded object-cover shrink-0"
+                />
+              ) : (
+                <span className="font-mono-tech text-[9.5px] font-semibold px-1 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] shrink-0">
+                  {fileExtBadge(df.filename, df.mimeType)}
+                </span>
+              )}
               <span className="max-w-[160px] truncate">{df.filename}</span>
+              <span className="font-mono-tech text-[10.5px] text-[var(--ink-muted)] shrink-0">
+                {formatFileSizeShort(df.sizeBytes)}
+              </span>
               <button
                 type="button"
-                onClick={() => setDraftFiles((prev) => prev.filter((x) => x.filename !== df.filename))}
+                onClick={() => {
+                  if (df.previewUrl) URL.revokeObjectURL(df.previewUrl);
+                  setDraftFiles((prev) => prev.filter((x) => x.filename !== df.filename));
+                }}
                 className="text-[var(--ink-muted)] hover:text-[var(--accent-danger)] cursor-pointer"
               >
                 <X className="w-3 h-3" />
@@ -1039,8 +1122,15 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[var(--bg-recessed)] text-[12px] text-[var(--ink-secondary)]"
               title={f.summary}
             >
-              <FileText className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+              <span className="font-mono-tech text-[9.5px] font-semibold px-1 py-0.5 rounded bg-[var(--accent-primary-soft)] text-[var(--accent-primary)] shrink-0">
+                {fileExtBadge(f.title, typeof f.metrics?.mimeType === 'string' ? f.metrics.mimeType : undefined)}
+              </span>
               <span className="max-w-[160px] truncate">{f.title}</span>
+              {typeof f.metrics?.pageCount === 'number' && (
+                <span className="font-mono-tech text-[10.5px] text-[var(--ink-muted)] shrink-0">
+                  {f.metrics.pageCount}p
+                </span>
+              )}
               <button
                 type="button"
                 onClick={() => handleDeleteLedger(f.id)}
@@ -1136,6 +1226,13 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
         rows={isEmptyDraft ? 2 : 1}
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
+        onPaste={(e) => {
+          const pastedFiles = Array.from(e.clipboardData?.files ?? []);
+          if (pastedFiles.length > 0) {
+            e.preventDefault();
+            void handleUploadFiles(pastedFiles);
+          }
+        }}
         onKeyDown={(e) => {
           if (slashSkillMatches.length > 0) {
             if (e.key === 'ArrowDown') {

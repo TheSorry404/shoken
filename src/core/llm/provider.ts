@@ -2,9 +2,16 @@ import crypto from 'node:crypto';
 import type { McpToolSchema, ProviderConfig, ProviderType } from '../types.js';
 import { estimateTokens } from '../rag/chunker.js';
 
+export interface LlmImageAttachment {
+  filename: string;
+  mimeType: string;
+  base64: string;
+}
+
 export interface LlmMessage {
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
+  images?: LlmImageAttachment[];
   reasoningContent?: string;
   toolCallId?: string;
   toolName?: string;
@@ -142,6 +149,18 @@ export class OpenAICompatibleProvider implements LlmProvider {
           reasoning_content: m.reasoningContent,
         };
       }
+      if (m.role === 'user' && m.images && m.images.length > 0) {
+        return {
+          role: 'user',
+          content: [
+            { type: 'text', text: m.content },
+            ...m.images.map((img) => ({
+              type: 'image_url',
+              image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+            })),
+          ],
+        };
+      }
       return { role: m.role, content: m.content };
     });
 
@@ -215,6 +234,17 @@ export class OpenAICompatibleProvider implements LlmProvider {
           return copy;
         });
         currentPayload = { ...currentPayload, messages: stripped };
+        retried = true;
+      } else if (/(image_url|image|vision|multimodal|content.*string)/i.test(errText) && Array.isArray(currentPayload.messages)) {
+        // Auto-fallback to text-only if the selected model does not support multimodal image_url blocks
+        const flattened = (currentPayload.messages as Array<Record<string, unknown>>).map((msg) => {
+          if (!Array.isArray(msg.content)) return msg;
+          const textParts = (msg.content as Array<Record<string, unknown>>)
+            .filter((p) => p.type === 'text' && typeof p.text === 'string')
+            .map((p) => String(p.text));
+          return { ...msg, content: textParts.join('\n') };
+        });
+        currentPayload = { ...currentPayload, messages: flattened };
         retried = true;
       }
       if (!retried) {
@@ -493,6 +523,22 @@ export class AnthropicProvider implements LlmProvider {
                 name: tc.name,
                 input: tc.arguments,
               })),
+            ],
+          };
+        }
+        if (m.role === 'user' && m.images && m.images.length > 0) {
+          return {
+            role: 'user',
+            content: [
+              ...m.images.map((img) => ({
+                type: 'image',
+                source: {
+                  type: 'base64',
+                  media_type: img.mimeType,
+                  data: img.base64,
+                },
+              })),
+              { type: 'text', text: m.content },
             ],
           };
         }

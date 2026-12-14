@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { LedgerKind, ResearchLedgerEntry } from '../types.js';
 import type { ShokenDatabase } from '../storage/db.js';
+import { extractUploadedFile, type ExtractedFileResult } from '../files/extractor.js';
 import type { ArtifactStore } from './artifacts.js';
 import type { HybridRagEngine } from '../rag/retriever.js';
 
@@ -72,20 +73,28 @@ export class ResearchLedgerManager {
   }
 
   /**
-   * Registers a user-uploaded file in the session:
-   * 1. Persists lossless raw bytes into ArtifactStore (on-demand readable via shoken__read_artifact)
-   * 2. Indexes into Hybrid RAG for semantic + BM25 search
-   * 3. Pins an immutable `uploaded_file` anchor into the Research Ledger so compaction never drops it
+   * Registers ANY user-uploaded file (PDF, DOCX, PPTX, XLSX, images, notebooks,
+   * ZIP archives, code/LaTeX/text, or arbitrary binary) in the session:
+   * 1. Extracts clean text/metadata via universal extractor (and preserves raw binary on disk)
+   * 2. Persists extracted text into ArtifactStore (readable via shoken__search_artifact / shoken__read_artifact)
+   * 3. Indexes clean extractable text into Hybrid RAG (never binary garbage!)
+   * 4. Pins an immutable `uploaded_file` anchor into Research Ledger so compaction never drops it
    */
-  async registerUploadedFile(input: {
+  async registerUploadedBinaryFile(input: {
     sessionId: string;
     filename: string;
-    content: string;
+    buffer: Buffer;
     mimeType?: string;
     indexInRag?: boolean;
-  }): Promise<{ entry: ResearchLedgerEntry; artifactId: string }> {
-    const hash = crypto.createHash('sha256').update(input.content).digest('hex').slice(0, 12);
-    const lines = input.content.split('\n');
+  }): Promise<{ entry: ResearchLedgerEntry; artifactId: string; extracted: ExtractedFileResult }> {
+    const extracted = await extractUploadedFile({
+      filename: input.filename,
+      buffer: input.buffer,
+      mimeType: input.mimeType,
+      rawFilesDir: this.artifacts.getRawFilesDir(),
+    });
+
+    const lines = extracted.extractedText.split('\n');
     const headings = lines
       .filter((l) => /^#{1,3}\s+/.test(l))
       .map((l) => l.replace(/^#+\s+/, '').trim())
@@ -95,48 +104,82 @@ export class ResearchLedgerManager {
       .filter(Boolean)
       .slice(0, 3)
       .join(' | ')
-      .slice(0, 220);
+      .slice(0, 200);
 
     const art = this.artifacts.offload({
       runId: `upload_${input.sessionId}`,
       toolName: 'user_attachment',
-      content: input.content,
+      content: extracted.extractedText,
       previewChars: 360,
     });
 
-    if (input.indexInRag !== false) {
+    if (input.indexInRag !== false && extracted.indexableText && extracted.extractedText.trim().length > 0) {
       await this.rag
         .ingestTextWithStats({
-          title: input.filename,
-          sourcePath: `session://${input.sessionId}/${input.filename}`,
-          content: input.content,
-          mimeType: input.mimeType || (input.filename.endsWith('.md') ? 'text/markdown' : 'text/plain'),
+          title: extracted.filename,
+          sourcePath: `session://${input.sessionId}/${extracted.filename}`,
+          content: extracted.extractedText,
+          mimeType: extracted.mimeType,
         })
         .catch(() => null);
     }
 
-    const summary =
-      headings.length > 0
-        ? `章节大纲：${headings.join(' / ')}（${lines.length} 行，${input.content.length} 字符，完整原文见 artifact_id="${art.id}"）`
-        : `内容摘要：${firstLinePreview}（${lines.length} 行，${input.content.length} 字符，完整原文见 artifact_id="${art.id}"）`;
+    const detailPart =
+      extracted.category === 'image' || extracted.category === 'binary'
+        ? `${extracted.summaryNote}${extracted.savedFilePath ? `，本地路径：${extracted.savedFilePath}` : ''}，元数据见 artifact_id="${art.id}"`
+        : headings.length > 0
+          ? `${extracted.summaryNote} · 章节：${headings.join(' / ')}（完整提取文本见 artifact_id="${art.id}"）`
+          : `${extracted.summaryNote} · 摘录：${firstLinePreview}（完整提取文本见 artifact_id="${art.id}"）`;
+
+    const metrics: Record<string, string | number | boolean> = {
+      category: extracted.category,
+      mimeType: extracted.mimeType,
+      sizeBytes: extracted.sizeBytes,
+      lines: lines.length,
+      chars: extracted.extractedText.length,
+      sha256: extracted.sha256,
+    };
+    if (extracted.pageCount !== undefined) metrics.pageCount = extracted.pageCount;
+    if (extracted.slideCount !== undefined) metrics.slideCount = extracted.slideCount;
+    if (extracted.sheetCount !== undefined) metrics.sheetCount = extracted.sheetCount;
+    if (extracted.width !== undefined) metrics.width = extracted.width;
+    if (extracted.height !== undefined) metrics.height = extracted.height;
+    if (extracted.isVisionImage) metrics.isVisionImage = true;
+    if (extracted.savedFilePath) metrics.savedFilePath = extracted.savedFilePath;
 
     const entry = this.upsert(input.sessionId, {
       kind: 'uploaded_file',
-      key: input.filename,
-      title: input.filename,
-      summary,
-      metrics: {
-        lines: lines.length,
-        chars: input.content.length,
-        sha256: hash,
-      },
+      key: extracted.filename,
+      title: extracted.filename,
+      summary: detailPart,
+      metrics,
       status: 'active',
       artifactId: art.id,
-      sourceRef: `upload://${input.filename}`,
+      sourceRef: `upload://${extracted.filename}`,
       pinned: true,
     });
 
-    return { entry, artifactId: art.id };
+    return { entry, artifactId: art.id, extracted };
+  }
+
+  /**
+   * Registers a plain-text user-uploaded file in the session (backward-compatible wrapper).
+   */
+  async registerUploadedFile(input: {
+    sessionId: string;
+    filename: string;
+    content: string;
+    mimeType?: string;
+    indexInRag?: boolean;
+  }): Promise<{ entry: ResearchLedgerEntry; artifactId: string }> {
+    const res = await this.registerUploadedBinaryFile({
+      sessionId: input.sessionId,
+      filename: input.filename,
+      buffer: Buffer.from(input.content, 'utf8'),
+      mimeType: input.mimeType,
+      indexInRag: input.indexInRag,
+    });
+    return { entry: res.entry, artifactId: res.artifactId };
   }
 
   /**

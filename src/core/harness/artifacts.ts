@@ -27,6 +27,12 @@ export class ArtifactStore {
     fs.mkdirSync(this.dir, { recursive: true });
   }
 
+  getRawFilesDir(): string {
+    const filesDir = path.join(this.dir, 'files');
+    fs.mkdirSync(filesDir, { recursive: true });
+    return filesDir;
+  }
+
   offload(input: {
     runId: string;
     toolName: string;

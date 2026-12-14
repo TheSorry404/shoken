@@ -18,12 +18,12 @@ import type { RagDocument, RagSearchResponse, VectorBackendType } from '../lib/t
 
 interface QueuedFile {
   filename: string;
-  content: string;
+  file: File;
   sizeBytes: number;
   mimeType: string;
 }
 
-const ACCEPTED_EXT = /\.(md|markdown|txt|json|ts|tsx|js|jsx|py|yaml|yml|csv|html|xml|sql|go|rs|java|log)$/i;
+const MAX_RAG_UPLOAD_BYTES = 25 * 1024 * 1024;
 
 export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefreshHealth }) => {
   const { bi, tf } = useI18n();
@@ -93,21 +93,16 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
     const skipped: string[] = [];
 
     for (const f of files) {
-      if (!ACCEPTED_EXT.test(f.name) && !f.type.startsWith('text/')) {
-        skipped.push(f.name);
+      if (f.size === 0) continue;
+      if (f.size > MAX_RAG_UPLOAD_BYTES) {
+        skipped.push(`${f.name} (>25MB)`);
         continue;
       }
-      if (f.size > 5 * 1024 * 1024) {
-        skipped.push(`${f.name} (>5MB)`);
-        continue;
-      }
-      const text = await f.text();
-      if (!text.trim()) continue;
       nextQueued.push({
         filename: f.name,
-        content: text,
+        file: f,
         sizeBytes: f.size,
-        mimeType: f.type || (f.name.endsWith('.md') ? 'text/markdown' : 'text/plain'),
+        mimeType: f.type || 'application/octet-stream',
       });
     }
 
@@ -144,15 +139,10 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
     try {
       if (modalTab === 'upload') {
         if (queuedFiles.length === 0) return;
-        const res = await api.uploadRagFiles({
-          files: queuedFiles.map((f) => ({
-            filename: f.filename,
-            content: f.content,
-            mimeType: f.mimeType,
-          })),
-          maxChunkTokens,
-          overlapLines,
-        });
+        const res = await api.uploadRagBinaryFiles(
+          queuedFiles.map((f) => f.file),
+          { maxChunkTokens, overlapLines }
+        );
         const totalChunks = res.results.reduce((acc, r) => acc + r.document.chunkCount, 0);
         const first = res.results[0];
         const embedDesc =
@@ -534,7 +524,6 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
                   ref={fileInputRef}
                   type="file"
                   multiple
-                  accept=".md,.markdown,.txt,.json,.ts,.tsx,.js,.jsx,.py,.yaml,.yml,.csv,.html,.sql,.go,.rs,.log"
                   className="hidden"
                   onChange={(e) => {
                     if (e.target.files?.length) readDroppedFiles(e.target.files);
@@ -564,7 +553,10 @@ export const RagLabPage: React.FC<{ onRefreshHealth: () => void }> = ({ onRefres
                     {bi('点击选择文件，或直接将文档拖入此处', 'Click to browse or drop files here')}
                   </div>
                   <div className="text-[12px] text-[var(--ink-muted)]">
-                    {bi('支持批量导入 .md / .txt / .json / .yaml / .csv / 源码（≤ 5MB）', 'Batch import .md / .txt / .json / .yaml / .csv / source code (≤ 5MB)')}
+                    {bi(
+                      '支持 PDF / DOCX / PPTX / XLSX / Markdown / LaTeX / 代码 / 任意文件（≤ 25MB）',
+                      'Supports PDF, DOCX, PPTX, XLSX, Markdown, LaTeX, code & any file (≤ 25MB)'
+                    )}
                   </div>
                 </div>
 

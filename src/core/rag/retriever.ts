@@ -54,8 +54,12 @@ export class HybridRagEngine {
     let embeddingBackend: 'remote' | 'local-hash' = 'local-hash';
     let embeddingDim = 256;
 
-    for (const rc of rawChunks) {
-      const emb = await this.embeddings.embed(`${input.title}\n${rc.headingPath}\n${rc.content}`);
+    const batchInputs = rawChunks.map((rc) => `${input.title}\n${rc.headingPath}\n${rc.content}`);
+    const embedded = await this.embeddings.embedBatch(batchInputs);
+
+    for (let i = 0; i < rawChunks.length; i++) {
+      const rc = rawChunks[i]!;
+      const emb = embedded[i]!;
       embeddingBackend = emb.backend;
       embeddingDim = emb.vector.length;
       totalTokens += rc.tokenCount;

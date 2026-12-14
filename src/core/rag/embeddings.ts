@@ -79,26 +79,46 @@ export function cosineSimilarity(a: number[], b: number[]): number {
 }
 
 export class EmbeddingEngine {
+  private readonly remoteCooldownUntil = new Map<string, number>();
+  private static readonly COOLDOWN_MS = 5 * 60_000;
+
   constructor(private readonly getConfig: () => ProviderConfig) {}
 
-  async embed(text: string): Promise<{ vector: number[]; backend: 'remote' | 'local-hash' }> {
+  private resolveRemoteTarget(): { apiBase: string; apiKey: string; model: string; key: string } | null {
     const cfg = this.getConfig();
-    const apiBase = (cfg.embedApiBase || cfg.apiBase || '').trim();
+    const apiBase = (cfg.embedApiBase || cfg.apiBase || '').trim().replace(/\/+$/, '');
     const apiKey = (cfg.embedApiKey || cfg.apiKey || '').trim();
+    const model = (cfg.embedModel || '').trim();
+    if (cfg.provider === 'demo' || !apiBase || !apiKey || apiKey === '<redacted>' || !model) {
+      return null;
+    }
+    const key = `${apiBase}::${model}`;
+    const until = this.remoteCooldownUntil.get(key) ?? 0;
+    if (Date.now() < until) {
+      return null;
+    }
+    return { apiBase, apiKey, model, key };
+  }
 
-    if (cfg.provider !== 'demo' && apiBase && apiKey && apiKey !== '<redacted>' && cfg.embedModel) {
+  private tripCooldown(key: string): void {
+    this.remoteCooldownUntil.set(key, Date.now() + EmbeddingEngine.COOLDOWN_MS);
+  }
+
+  async embed(text: string): Promise<{ vector: number[]; backend: 'remote' | 'local-hash' }> {
+    const target = this.resolveRemoteTarget();
+    if (target) {
       try {
-        const res = await fetch(`${apiBase.replace(/\/+$/, '')}/embeddings`, {
+        const res = await fetch(`${target.apiBase}/embeddings`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${apiKey}`,
+            Authorization: `Bearer ${target.apiKey}`,
           },
           body: JSON.stringify({
-            model: cfg.embedModel,
+            model: target.model,
             input: text.slice(0, 8000),
           }),
-          signal: AbortSignal.timeout(8000),
+          signal: AbortSignal.timeout(6000),
         });
         if (res.ok) {
           const data = (await res.json()) as { data?: Array<{ embedding?: number[] }> };
@@ -107,11 +127,69 @@ export class EmbeddingEngine {
             return { vector: emb, backend: 'remote' };
           }
         }
+        // Endpoint does not support /embeddings or rejected the request -> trip cooldown so large docs never hang
+        this.tripCooldown(target.key);
       } catch {
-        // Fallback transparently to deterministic local embeddings
+        this.tripCooldown(target.key);
       }
     }
 
     return { vector: computeLocalEmbedding(text), backend: 'local-hash' };
+  }
+
+  async embedBatch(
+    texts: string[]
+  ): Promise<Array<{ vector: number[]; backend: 'remote' | 'local-hash' }>> {
+    if (texts.length === 0) return [];
+    const results: Array<{ vector: number[]; backend: 'remote' | 'local-hash' }> = new Array(texts.length);
+    const BATCH_SIZE = 48;
+
+    for (let offset = 0; offset < texts.length; offset += BATCH_SIZE) {
+      const slice = texts.slice(offset, offset + BATCH_SIZE).map((t) => t.slice(0, 8000));
+      const target = this.resolveRemoteTarget();
+      let remoteOk = false;
+
+      if (target) {
+        try {
+          const res = await fetch(`${target.apiBase}/embeddings`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${target.apiKey}`,
+            },
+            body: JSON.stringify({
+              model: target.model,
+              input: slice,
+            }),
+            signal: AbortSignal.timeout(8000),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              data?: Array<{ index?: number; embedding?: number[] }>;
+            };
+            if (Array.isArray(data.data) && data.data.length === slice.length) {
+              const sorted = [...data.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+              if (sorted.every((item) => Array.isArray(item.embedding) && item.embedding.length > 0)) {
+                for (let i = 0; i < sorted.length; i++) {
+                  results[offset + i] = { vector: sorted[i]!.embedding!, backend: 'remote' };
+                }
+                remoteOk = true;
+              }
+            }
+          }
+          if (!remoteOk) this.tripCooldown(target.key);
+        } catch {
+          this.tripCooldown(target.key);
+        }
+      }
+
+      if (!remoteOk) {
+        for (let i = 0; i < slice.length; i++) {
+          results[offset + i] = { vector: computeLocalEmbedding(slice[i]!), backend: 'local-hash' };
+        }
+      }
+    }
+
+    return results;
   }
 }

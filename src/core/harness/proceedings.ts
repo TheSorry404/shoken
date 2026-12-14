@@ -11,8 +11,13 @@ import type {
 } from '../types.js';
 import type { ShokenDatabase } from '../storage/db.js';
 import type { ResearchLedgerManager } from './ledger.js';
-import { createLlmProvider } from '../llm/provider.js';
+import { createLlmProvider, type WireExchangeCapture } from '../llm/provider.js';
 import { buildRuntimeClockBlock } from './clock.js';
+
+function combineSubcallSignal(parent?: AbortSignal, timeoutMs = 45_000): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return parent ? AbortSignal.any([parent, timeout]) : timeout;
+}
 import { estimateTokens } from '../rag/chunker.js';
 
 export interface CfpTrack {
@@ -196,13 +201,22 @@ export class FindingsProceedingsEngine {
     cfg: ProviderConfig;
     ragContext: string;
     ledgerContext: string;
+    signal?: AbortSignal;
+    onWireExchange?: (ex: WireExchangeCapture) => void;
     onProgress?: (stage: string, title: string, detail: string, metadata?: Record<string, unknown>) => void;
   }): Promise<ProceedingsCycleResult> {
     const existing = this.listBySession(input.sessionId);
     const cycle = existing.length > 0 ? Math.max(...existing.map((f) => f.cycle)) + 1 : 1;
 
     // [0] Program Chair CFP
-    const cfp = await this.generateCfp(input.objective, input.cfg, input.ledgerContext);
+    const cfp = await this.generateCfp(
+      input.objective,
+      input.cfg,
+      input.ledgerContext,
+      input.signal,
+      input.onWireExchange
+    );
+    if (input.signal?.aborted) throw new Error('Run cancelled during CFP decomposition');
     input.onProgress?.(
       'plan',
       `CFP 征稿拆解（Cycle ${cycle} · ${cfp.tracks.length} 个赛道）`,
@@ -211,10 +225,11 @@ export class FindingsProceedingsEngine {
       { cycle, trackCount: cfp.tracks.length }
     );
 
-    // [1] Isolated Author Subagents (parallel, zero parent trajectory leakage)
+    // [1] Isolated Author Subagents (parallel with per-track progress updates + bounded timeout!)
+    let authorsDone = 0;
     const rawFindings = await Promise.all(
-      cfp.tracks.map((track, idx) =>
-        this.runIsolatedAuthor({
+      cfp.tracks.map(async (track, idx) => {
+        const draft = await this.runIsolatedAuthor({
           sessionId: input.sessionId,
           runId: input.runId,
           cycle,
@@ -225,53 +240,70 @@ export class FindingsProceedingsEngine {
           cfg: input.cfg,
           ragContext: input.ragContext,
           ledgerContext: input.ledgerContext,
-        })
-      )
+          signal: input.signal,
+          onWireExchange: input.onWireExchange,
+        });
+        authorsDone += 1;
+        input.onProgress?.(
+          'thought',
+          `隔离赛道投稿完成（${authorsDone}/${cfp.tracks.length}）：${draft.title}`,
+          `[${draft.id}] ${draft.abstract}`,
+          { cycle, track: draft.track, findingId: draft.id }
+        );
+        return draft;
+      })
     );
+    if (input.signal?.aborted) throw new Error('Run cancelled during isolated author phase');
 
-    const finalized: FindingRecord[] = [];
+    // [2] Desk Check + [3] Double-Blind Peer Reviews in parallel across all drafts (eliminates serial 4-6 min stalls!)
+    const finalized: FindingRecord[] = await Promise.all(
+      rawFindings.map(async (draft) => {
+        const deskCheck = this.runDeskCheck(draft);
+        let reviews: FindingReviewRecord[] = [];
 
-    for (const draft of rawFindings) {
-      // [2] Deterministic Desk Check (0 LLM tokens)
-      const deskCheck = this.runDeskCheck(draft);
-      let reviews: FindingReviewRecord[] = [];
+        if (deskCheck.passed) {
+          reviews = await this.runDoubleBlindReview(
+            draft,
+            deskCheck,
+            input.objective,
+            input.cfg,
+            input.signal,
+            input.onWireExchange
+          );
 
-      if (deskCheck.passed) {
-        // [3] Double-Blind Peer Review (2 blind reviewers, zero author trajectory!)
-        reviews = await this.runDoubleBlindReview(draft, deskCheck, input.objective, input.cfg);
-
-        // [3b] Bounded 1-round Rebuttal for borderline non-negative findings
-        const prelimMean =
-          reviews.reduce((a, r) => a + r.overall, 0) / Math.max(1, reviews.length);
-        if (draft.kind !== 'negative' && prelimMean >= 2.25 && prelimMean < 3.6) {
-          const allWeaknesses = reviews.flatMap((r) => r.weaknesses).slice(0, 3);
-          if (allWeaknesses.length > 0) {
-            draft.limitations = Array.from(
-              new Set([...draft.limitations, `已回应审稿意见：${allWeaknesses[0]}`])
-            );
-            reviews = reviews.map((rev) => ({
-              ...rev,
-              soundness: Math.min(5, Number((rev.soundness + 0.35).toFixed(2))),
-              overall: Math.min(5, Number((rev.overall + 0.3).toFixed(2))),
-              rebuttalRevised: true,
-            }));
+          // [3b] Bounded 1-round Rebuttal for borderline non-negative findings
+          const prelimMean =
+            reviews.reduce((a, r) => a + r.overall, 0) / Math.max(1, reviews.length);
+          if (draft.kind !== 'negative' && prelimMean >= 2.25 && prelimMean < 3.6) {
+            const allWeaknesses = reviews.flatMap((r) => r.weaknesses).slice(0, 3);
+            if (allWeaknesses.length > 0) {
+              draft.limitations = Array.from(
+                new Set([...draft.limitations, `已回应审稿意见：${allWeaknesses[0]}`])
+              );
+              reviews = reviews.map((rev) => ({
+                ...rev,
+                soundness: Math.min(5, Number((rev.soundness + 0.35).toFixed(2))),
+                overall: Math.min(5, Number((rev.overall + 0.3).toFixed(2))),
+                rebuttalRevised: true,
+              }));
+            }
           }
         }
-      }
 
-      // [4] Deterministic AC Decision
-      const decision = this.decideTier(deskCheck, reviews, draft.kind);
-      const record: FindingRecord = {
-        ...draft,
-        deskCheck,
-        reviews,
-        meanOverall: decision.meanOverall,
-        meanMainRelevance: decision.meanMainRelevance,
-        tier: decision.tier,
-        updatedAt: new Date().toISOString(),
-      };
-      finalized.push(record);
-    }
+        // [4] Deterministic AC Decision
+        const decision = this.decideTier(deskCheck, reviews, draft.kind);
+        return {
+          ...draft,
+          deskCheck,
+          reviews,
+          meanOverall: decision.meanOverall,
+          meanMainRelevance: decision.meanMainRelevance,
+          tier: decision.tier,
+          updatedAt: new Date().toISOString(),
+        } satisfies FindingRecord;
+      })
+    );
+    if (input.signal?.aborted) throw new Error('Run cancelled during blind review phase');
 
     // Budgeted Main Quota (max 2000 tokens pinned into Main Session; overflow demotes to Findings)
     const mainCandidates = finalized
@@ -353,7 +385,9 @@ export class FindingsProceedingsEngine {
   private async generateCfp(
     objective: string,
     cfg: ProviderConfig,
-    ledgerContext: string
+    ledgerContext: string,
+    signal?: AbortSignal,
+    onWireExchange?: (ex: WireExchangeCapture) => void
   ): Promise<{ contract: string; tracks: CfpTrack[] }> {
     if (cfg.provider !== 'demo') {
       try {
@@ -369,7 +403,7 @@ export class FindingsProceedingsEngine {
                 '1. Core primary deliverable/method track (kind: "method" or "artifact")',
                 '2. Supporting empirical verification/ablation track (kind: "fact")',
                 '3. Boundary/risk/negative-case stress track (kind: "negative")',
-                'Return ONLY JSON: { "contract": string, "tracks": [{ "id": "t01-...", "title": string, "kind": "artifact"|"method"|"fact"|"decision"|"negative", "acceptanceCriteria": string }] }',
+                'Return ONLY compact JSON (be concise): { "contract": string, "tracks": [{ "id": "t01-...", "title": string, "kind": "artifact"|"method"|"fact"|"decision"|"negative", "acceptanceCriteria": string }] }',
               ].join('\n'),
             },
             {
@@ -383,6 +417,8 @@ export class FindingsProceedingsEngine {
           admittedMemories: [],
           rejectedMemories: [],
           stepNumber: 0,
+          signal: combineSubcallSignal(signal, 45_000),
+          onWireExchange,
         });
         const obj = extractJsonObject(res.content);
         if (obj && Array.isArray(obj.tracks) && obj.tracks.length >= 2) {
@@ -440,6 +476,8 @@ export class FindingsProceedingsEngine {
     cfg: ProviderConfig;
     ragContext: string;
     ledgerContext: string;
+    signal?: AbortSignal;
+    onWireExchange?: (ex: WireExchangeCapture) => void;
   }): Promise<FindingRecord> {
     const tag = crypto.randomUUID().slice(0, 4);
     const id = `F-c${input.cycle}-t0${input.seq}-${tag}`;
@@ -456,7 +494,7 @@ export class FindingsProceedingsEngine {
               content: [
                 'You are an isolated Author Subagent submitting a self-contained Finding.',
                 `Contract: ${input.contract}`,
-                'Return ONLY JSON with fields: title, abstract (<=110 tokens), claim, provides (string[]), evidence ({ repro, expected, observed }), limitations (string[]), useWhen, failureSignature (string or null, required if kind="negative").',
+                'Return ONLY compact JSON with fields: title, abstract (<=110 tokens), claim, provides (string[]), evidence ({ repro, expected, observed }), limitations (string[]), useWhen, failureSignature (string or null, required if kind="negative").',
               ].join('\n'),
             },
             {
@@ -479,6 +517,8 @@ export class FindingsProceedingsEngine {
           admittedMemories: [],
           rejectedMemories: [],
           stepNumber: 0,
+          signal: combineSubcallSignal(input.signal, 45_000),
+          onWireExchange: input.onWireExchange,
         });
 
         const obj = extractJsonObject(res.content);
@@ -630,7 +670,9 @@ export class FindingsProceedingsEngine {
     finding: FindingRecord,
     deskCheck: DeskCheckResult,
     objective: string,
-    cfg: ProviderConfig
+    cfg: ProviderConfig,
+    signal?: AbortSignal,
+    onWireExchange?: (ex: WireExchangeCapture) => void
   ): Promise<FindingReviewRecord[]> {
     const blindPayload = JSON.stringify(
       {
@@ -679,6 +721,8 @@ export class FindingsProceedingsEngine {
               admittedMemories: [],
               rejectedMemories: [],
               stepNumber: 0,
+              signal: combineSubcallSignal(signal, 40_000),
+              onWireExchange,
             });
             const obj = extractJsonObject(res.content);
             const clamp = (v: unknown, fb: number) => Math.max(1, Math.min(5, Number(v) || fb));

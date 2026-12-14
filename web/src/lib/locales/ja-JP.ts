@@ -672,4 +672,7 @@ export const JA_JP_LOCALE: Record<string, string> = {
   "Auto-filled context window: {short} ({tokens} tokens · {src})": "コンテキスト長を自動反映：{short}（{tokens} tokens · {src}）",
   "Live API": "API 取得",
   "Catalog": "モデル参照",
+  "Skipped files over 25 MB limit: {files}": "25 MB 上限を超えたファイルをスキップしました：{files}",
+  "File upload failed": "ファイルのアップロードまたは解析に失敗しました",
+  "Supports PDF, DOCX, PPTX, XLSX, Markdown, LaTeX, code & any file (≤ 25MB)": "PDF / DOCX / PPTX / XLSX / Markdown / LaTeX / コードなど全形式に対応（≤ 25MB）",
 };

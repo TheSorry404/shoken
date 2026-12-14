@@ -6,6 +6,7 @@ import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import { CreateRunInputSchema, ForkRunInputSchema } from '../core/types.js';
 import type { ShokenApp } from '../core/context.js';
+import { extractUploadedFile } from '../core/files/extractor.js';
 import {
   extractModelMetadataFromObject,
   lookupCatalogModelMetadata,
@@ -257,33 +258,88 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     if (!session) {
       session = app.db.createSession(id, '新对话');
     }
-    const body = z
-      .object({
-        files: z
-          .array(
-            z.object({
-              filename: z.string().min(1),
-              content: z.string().min(1),
-              mimeType: z.string().optional(),
-            })
-          )
-          .min(1),
-      })
-      .parse(await c.req.json());
+
+    const MAX_FILE_BYTES = 25 * 1024 * 1024;
+    const incoming: Array<{ filename: string; buffer: Buffer; mimeType?: string }> = [];
+    const ct = (c.req.header('content-type') || '').toLowerCase();
+
+    if (ct.includes('multipart/form-data')) {
+      const form = await c.req.formData();
+      const rawFiles = [...form.getAll('files'), ...form.getAll('file')];
+      for (const item of rawFiles) {
+        if (typeof item === 'string') continue;
+        const arrBuf = await item.arrayBuffer();
+        if (arrBuf.byteLength === 0) continue;
+        if (arrBuf.byteLength > MAX_FILE_BYTES) {
+          return c.json({ error: `文件 "${item.name}" 超过 25 MB 上限` }, 400);
+        }
+        incoming.push({
+          filename: item.name || 'attachment',
+          buffer: Buffer.from(arrBuf),
+          mimeType: item.type || undefined,
+        });
+      }
+      if (incoming.length === 0) {
+        return c.json({ error: '未检测到有效上传文件' }, 400);
+      }
+    } else {
+      const body = z
+        .object({
+          files: z
+            .array(
+              z.object({
+                filename: z.string().min(1),
+                content: z.string().optional(),
+                contentBase64: z.string().optional(),
+                mimeType: z.string().optional(),
+              })
+            )
+            .min(1),
+        })
+        .parse(await c.req.json());
+
+      for (const f of body.files) {
+        const buffer = f.contentBase64
+          ? Buffer.from(f.contentBase64, 'base64')
+          : Buffer.from(f.content ?? '', 'utf8');
+        if (buffer.length === 0) continue;
+        if (buffer.length > MAX_FILE_BYTES) {
+          return c.json({ error: `文件 "${f.filename}" 超过 25 MB 上限` }, 400);
+        }
+        incoming.push({ filename: f.filename, buffer, mimeType: f.mimeType });
+      }
+    }
 
     const results = [];
-    for (const f of body.files) {
+    for (const f of incoming) {
       results.push(
-        await app.ledger.registerUploadedFile({
+        await app.ledger.registerUploadedBinaryFile({
           sessionId: session.id,
           filename: f.filename,
-          content: f.content,
+          buffer: f.buffer,
           mimeType: f.mimeType,
           indexInRag: true,
         })
       );
     }
-    return c.json({ count: results.length, entries: results.map((r) => r.entry) }, 201);
+    return c.json(
+      {
+        count: results.length,
+        entries: results.map((r) => r.entry),
+        files: results.map((r) => ({
+          filename: r.extracted.filename,
+          category: r.extracted.category,
+          mimeType: r.extracted.mimeType,
+          sizeBytes: r.extracted.sizeBytes,
+          summaryNote: r.extracted.summaryNote,
+          pageCount: r.extracted.pageCount,
+          width: r.extracted.width,
+          height: r.extracted.height,
+          isVisionImage: r.extracted.isVisionImage,
+        })),
+      },
+      201
+    );
   });
 
   api.get('/api/sessions/:id/ledger', (c) => {
@@ -508,34 +564,87 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
   });
 
   api.post('/api/rag/upload', async (c) => {
-    const body = z
-      .object({
-        files: z
-          .array(
-            z.object({
-              filename: z.string().min(1),
-              content: z.string().min(1),
-              mimeType: z.string().optional(),
-            })
-          )
-          .min(1),
-        maxChunkTokens: z.number().int().min(80).max(1200).optional(),
-        overlapLines: z.number().int().min(0).max(10).optional(),
-      })
-      .parse(await c.req.json());
+    const MAX_FILE_BYTES = 25 * 1024 * 1024;
+    const incoming: Array<{ filename: string; buffer: Buffer; mimeType?: string }> = [];
+    let maxChunkTokens: number | undefined;
+    let overlapLines: number | undefined;
+    const ct = (c.req.header('content-type') || '').toLowerCase();
+
+    if (ct.includes('multipart/form-data')) {
+      const form = await c.req.formData();
+      const mct = form.get('maxChunkTokens');
+      const ovl = form.get('overlapLines');
+      if (typeof mct === 'string' && Number(mct) >= 80) maxChunkTokens = Math.min(1200, Math.round(Number(mct)));
+      if (typeof ovl === 'string' && Number(ovl) >= 0) overlapLines = Math.min(10, Math.round(Number(ovl)));
+      const rawFiles = [...form.getAll('files'), ...form.getAll('file')];
+      for (const item of rawFiles) {
+        if (typeof item === 'string') continue;
+        const arrBuf = await item.arrayBuffer();
+        if (arrBuf.byteLength === 0) continue;
+        if (arrBuf.byteLength > MAX_FILE_BYTES) {
+          return c.json({ error: `文件 "${item.name}" 超过 25 MB 上限` }, 400);
+        }
+        incoming.push({
+          filename: item.name || 'document',
+          buffer: Buffer.from(arrBuf),
+          mimeType: item.type || undefined,
+        });
+      }
+      if (incoming.length === 0) {
+        return c.json({ error: '未检测到有效上传文件' }, 400);
+      }
+    } else {
+      const body = z
+        .object({
+          files: z
+            .array(
+              z.object({
+                filename: z.string().min(1),
+                content: z.string().optional(),
+                contentBase64: z.string().optional(),
+                mimeType: z.string().optional(),
+              })
+            )
+            .min(1),
+          maxChunkTokens: z.number().int().min(80).max(1200).optional(),
+          overlapLines: z.number().int().min(0).max(10).optional(),
+        })
+        .parse(await c.req.json());
+
+      maxChunkTokens = body.maxChunkTokens;
+      overlapLines = body.overlapLines;
+      for (const f of body.files) {
+        const buffer = f.contentBase64
+          ? Buffer.from(f.contentBase64, 'base64')
+          : Buffer.from(f.content ?? '', 'utf8');
+        if (buffer.length === 0) continue;
+        if (buffer.length > MAX_FILE_BYTES) {
+          return c.json({ error: `文件 "${f.filename}" 超过 25 MB 上限` }, 400);
+        }
+        incoming.push({ filename: f.filename, buffer, mimeType: f.mimeType });
+      }
+    }
 
     const results = [];
-    for (const f of body.files) {
-      const heading = f.content.split('\n').find((l) => l.startsWith('# '));
+    for (const f of incoming) {
+      const extracted = await extractUploadedFile({
+        filename: f.filename,
+        buffer: f.buffer,
+        mimeType: f.mimeType,
+        rawFilesDir: app.artifacts.getRawFilesDir(),
+      });
+      const textToIndex = extracted.extractedText.trim();
+      if (!textToIndex) continue;
+      const heading = textToIndex.split('\n').find((l) => l.startsWith('# '));
       const cleanName = f.filename.replace(/\.[^.]+$/, '');
       const title = heading ? heading.replace(/^#\s+/, '').trim() : cleanName || f.filename;
       const res = await app.rag.ingestTextWithStats({
         title,
         sourcePath: `upload://${f.filename}`,
-        content: f.content,
-        mimeType: f.mimeType || (f.filename.endsWith('.md') ? 'text/markdown' : 'text/plain'),
-        maxChunkTokens: body.maxChunkTokens,
-        overlapLines: body.overlapLines,
+        content: textToIndex,
+        mimeType: extracted.mimeType,
+        maxChunkTokens,
+        overlapLines,
       });
       results.push(res);
     }

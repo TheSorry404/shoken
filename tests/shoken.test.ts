@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { extractUploadedFile } from '../src/core/files/extractor.js';
 import { createShokenApp, type ShokenApp } from '../src/core/context.js';
 import { buildRuntimeClockBlock, formatLocalIso } from '../src/core/harness/clock.js';
 import {
@@ -1333,5 +1334,164 @@ describe('Shoken Agent Harness End-to-End', () => {
     } finally {
       server.close();
     }
+  });
+
+  it('extracts and uploads PDF, DOCX, PNG image (multimodal), and arbitrary binary files via multipart without hanging', async () => {
+    // 1. Minimal valid single-page PDF containing extractable text
+    const buildMinimalPdf = (text: string): Buffer => {
+      const stream = `BT /F1 14 Tf 50 720 Td (${text.replace(/[()\\]/g, '')}) Tj ET`;
+      const objs = [
+        '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+        '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
+        '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n',
+        '4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n',
+        `5 0 obj\n<< /Length ${Buffer.byteLength(stream, 'utf8')} >>\nstream\n${stream}\nendstream\nendobj\n`,
+      ];
+      let out = '%PDF-1.4\n';
+      const offsets: number[] = [0];
+      for (const o of objs) {
+        offsets.push(Buffer.byteLength(out, 'utf8'));
+        out += o;
+      }
+      const xrefOffset = Buffer.byteLength(out, 'utf8');
+      out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+      for (let i = 1; i <= objs.length; i++) {
+        out += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
+      }
+      out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+      return Buffer.from(out, 'utf8');
+    };
+
+    // 2. Minimal valid uncompressed ZIP archive builder for DOCX test
+    const buildStoredZip = (files: Array<{ name: string; data: Buffer }>): Buffer => {
+      const localParts: Buffer[] = [];
+      const cdParts: Buffer[] = [];
+      let offset = 0;
+      for (const f of files) {
+        const nameBuf = Buffer.from(f.name, 'utf8');
+        const lh = Buffer.alloc(30);
+        lh.writeUInt32LE(0x04034b50, 0);
+        lh.writeUInt16LE(20, 4);
+        lh.writeUInt16LE(0, 6);
+        lh.writeUInt16LE(0, 8); // stored
+        lh.writeUInt32LE(f.data.length, 18);
+        lh.writeUInt32LE(f.data.length, 22);
+        lh.writeUInt16LE(nameBuf.length, 26);
+        localParts.push(lh, nameBuf, f.data);
+
+        const cd = Buffer.alloc(46);
+        cd.writeUInt32LE(0x02014b50, 0);
+        cd.writeUInt16LE(20, 4);
+        cd.writeUInt16LE(20, 6);
+        cd.writeUInt16LE(0, 10);
+        cd.writeUInt32LE(f.data.length, 20);
+        cd.writeUInt32LE(f.data.length, 24);
+        cd.writeUInt16LE(nameBuf.length, 28);
+        cd.writeUInt32LE(offset, 42);
+        cdParts.push(cd, nameBuf);
+        offset += 30 + nameBuf.length + f.data.length;
+      }
+      const cdBuf = Buffer.concat(cdParts);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(files.length, 8);
+      eocd.writeUInt16LE(files.length, 10);
+      eocd.writeUInt32LE(cdBuf.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return Buffer.concat([...localParts, cdBuf, eocd]);
+    };
+
+    // 3. Minimal valid 16x16 PNG header buffer
+    const pngBuf = Buffer.alloc(32);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(pngBuf, 0);
+    pngBuf.writeUInt32BE(13, 8);
+    pngBuf.write('IHDR', 12, 'ascii');
+    pngBuf.writeUInt32BE(16, 16);
+    pngBuf.writeUInt32BE(16, 20);
+
+    // 4. Arbitrary binary file with NUL bytes
+    const binBuf = Buffer.from([0x93, 0x4e, 0x55, 0x4d, 0x50, 0x59, 0x01, 0x00, 0x00, 0x00, 0xff, 0xfe]);
+
+    const pdfBuf = buildMinimalPdf('Shoken Policy Preserving RAG 2026');
+    const docxBuf = buildStoredZip([
+      {
+        name: 'word/document.xml',
+        data: Buffer.from(
+          '<w:document><w:body><w:p><w:r><w:t>Shoken DOCX Specification</w:t></w:r></w:p></w:body></w:document>',
+          'utf8'
+        ),
+      },
+    ]);
+
+    const rawDir = app.artifacts.getRawFilesDir();
+    const pdfRes = await extractUploadedFile({ filename: 'paper.pdf', buffer: pdfBuf, rawFilesDir: rawDir });
+    assert.equal(pdfRes.category, 'pdf');
+    assert.equal(pdfRes.pageCount, 1);
+    assert.equal(pdfRes.indexableText, true);
+    assert.ok(pdfRes.extractedText.includes('Shoken Policy Preserving RAG 2026'));
+    assert.ok(!pdfRes.extractedText.includes('%PDF-1.4'), 'Must never index raw PDF binary headers');
+
+    const docxRes = await extractUploadedFile({ filename: 'spec.docx', buffer: docxBuf, rawFilesDir: rawDir });
+    assert.equal(docxRes.category, 'office');
+    assert.ok(docxRes.extractedText.includes('Shoken DOCX Specification'));
+
+    const imgRes = await extractUploadedFile({
+      filename: 'figure.png',
+      buffer: pngBuf,
+      mimeType: 'image/png',
+      rawFilesDir: rawDir,
+    });
+    assert.equal(imgRes.category, 'image');
+    assert.equal(imgRes.width, 16);
+    assert.equal(imgRes.height, 16);
+    assert.equal(imgRes.isVisionImage, true);
+    assert.ok(imgRes.savedFilePath && fs.existsSync(imgRes.savedFilePath));
+
+    const binRes = await extractUploadedFile({ filename: 'weights.npy', buffer: binBuf, rawFilesDir: rawDir });
+    assert.equal(binRes.category, 'binary');
+    assert.equal(binRes.indexableText, false);
+    assert.ok(binRes.summaryNote.includes('NumPy'));
+    assert.ok(binRes.savedFilePath && fs.existsSync(binRes.savedFilePath));
+
+    // 5. End-to-end multipart/form-data upload through Hono API + vision attachment on run
+    const httpApp = createHttpApp(app);
+    const ses = app.db.createSession(`ses_up_${Date.now()}`, 'Multipart Upload Test');
+    const form = new FormData();
+    form.append('files', new Blob([pdfBuf], { type: 'application/pdf' }), 'paper.pdf');
+    form.append('files', new Blob([pngBuf], { type: 'image/png' }), 'figure.png');
+    form.append('files', new Blob([binBuf], { type: 'application/octet-stream' }), 'weights.npy');
+
+    const upRes = await httpApp.request(`/api/sessions/${ses.id}/attachments`, {
+      method: 'POST',
+      body: form,
+    });
+    assert.equal(upRes.status, 201);
+    const upData = (await upRes.json()) as {
+      count: number;
+      files: Array<{ filename: string; category: string; pageCount?: number; isVisionImage?: boolean }>;
+    };
+    assert.equal(upData.count, 3);
+    assert.equal(upData.files.find((f) => f.filename === 'paper.pdf')?.category, 'pdf');
+    assert.equal(upData.files.find((f) => f.filename === 'figure.png')?.isVisionImage, true);
+    assert.equal(upData.files.find((f) => f.filename === 'weights.npy')?.category, 'binary');
+
+    // Run in this session carries the uploaded image in messages[] for multimodal vision models
+    const run = await app.runtime.awaitRun(
+      app.runtime.startRun({
+        sessionId: ses.id,
+        prompt: 'Inspect the uploaded paper and figure.',
+        options: { enableRag: true, enableMemory: false, enableSkills: false, strictPolicy: true, maxSteps: 4 },
+      }).id
+    );
+    const cps = app.db.listCheckpoints(run.id);
+    const cp = app.db.getCheckpoint(run.id, cps[cps.length - 1]!.stepIndex)!;
+    const msgs = JSON.parse(cp.messagesJson) as Array<{
+      role: string;
+      content: string;
+      images?: Array<{ filename: string; mimeType: string }>;
+    }>;
+    const userMsg = msgs.find((m) => m.role === 'user');
+    assert.equal(userMsg?.images?.[0]?.filename, 'figure.png');
+    assert.equal(userMsg?.images?.[0]?.mimeType, 'image/png');
   });
 });

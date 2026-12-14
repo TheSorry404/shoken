@@ -672,4 +672,7 @@ export const FR_FR_LOCALE: Record<string, string> = {
   "Auto-filled context window: {short} ({tokens} tokens · {src})": "Fenêtre de contexte remplie : {short} ({tokens} tokens · {src})",
   "Live API": "API en direct",
   "Catalog": "Catalogue",
+  "Skipped files over 25 MB limit: {files}": "Fichiers dépassant 25 Mo ignorés : {files}",
+  "File upload failed": "Échec de l'envoi ou de l'analyse du fichier",
+  "Supports PDF, DOCX, PPTX, XLSX, Markdown, LaTeX, code & any file (≤ 25MB)": "Prend en charge PDF, DOCX, PPTX, XLSX, Markdown, LaTeX, code et tout fichier (≤ 25 Mo)",
 };

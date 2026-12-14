@@ -106,6 +106,28 @@ export const api = {
       `/api/sessions/${encodeURIComponent(sessionId)}/attachments`,
       { method: 'POST', body: JSON.stringify({ files }) }
     ),
+  uploadSessionFiles: async (sessionId: string, files: File[]) => {
+    const form = new FormData();
+    for (const f of files) {
+      form.append('files', f, f.name);
+    }
+    const res = await fetch(buildApiUrl(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`), {
+      method: 'POST',
+      headers: { ...buildAuthHeaders() },
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = (data as { error?: string }).error || `Upload failed (${res.status})`;
+      recordHttpDiagnosticError(`/api/sessions/${sessionId}/attachments`, res.status, msg);
+      throw new Error(msg);
+    }
+    return data as {
+      count: number;
+      entries: ResearchLedgerEntry[];
+      files?: Array<{ filename: string; category: string; summaryNote: string; sizeBytes: number }>;
+    };
+  },
   listSessionLedger: (sessionId: string) =>
     request<{ entries: ResearchLedgerEntry[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/ledger`),
   upsertSessionLedger: (
@@ -233,6 +255,29 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  uploadRagBinaryFiles: async (
+    files: File[],
+    options: { maxChunkTokens?: number; overlapLines?: number } = {}
+  ) => {
+    const form = new FormData();
+    for (const f of files) {
+      form.append('files', f, f.name);
+    }
+    if (options.maxChunkTokens) form.append('maxChunkTokens', String(options.maxChunkTokens));
+    if (options.overlapLines !== undefined) form.append('overlapLines', String(options.overlapLines));
+    const res = await fetch(buildApiUrl('/api/rag/upload'), {
+      method: 'POST',
+      headers: { ...buildAuthHeaders() },
+      body: form,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = (data as { error?: string }).error || `Upload failed (${res.status})`;
+      recordHttpDiagnosticError('/api/rag/upload', res.status, msg);
+      throw new Error(msg);
+    }
+    return data as { count: number; results: RagIngestResult[] };
+  },
   reindexRag: () =>
     request<{
       documentCount: number;

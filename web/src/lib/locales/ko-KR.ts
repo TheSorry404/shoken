@@ -672,4 +672,7 @@ export const KO_KR_LOCALE: Record<string, string> = {
   "Auto-filled context window: {short} ({tokens} tokens · {src})": "컨텍스트 창 자동 입력됨: {short} ({tokens} tokens · {src})",
   "Live API": "API 실측",
   "Catalog": "모델 참조",
+  "Skipped files over 25 MB limit: {files}": "25 MB 제한을 초과한 파일 제외됨: {files}",
+  "File upload failed": "파일 업로드 또는 파싱에 실패했습니다",
+  "Supports PDF, DOCX, PPTX, XLSX, Markdown, LaTeX, code & any file (≤ 25MB)": "PDF / DOCX / PPTX / XLSX / Markdown / LaTeX / 코드 등 모든 파일 지원 (≤ 25MB)",
 };

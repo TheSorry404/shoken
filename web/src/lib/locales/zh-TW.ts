@@ -674,4 +674,7 @@ export const ZH_TW_LOCALE: Record<string, string> = {
   'Auto-filled context window: {short} ({tokens} tokens · {src})': '已自動同步上下文視窗：{short}（{tokens} tokens · {src}）',
   'Live API': '介面實測',
   'Catalog': '模型參考',
+  'Skipped files over 25 MB limit: {files}': '部分檔案超過 25 MB 上限已略過：{files}',
+  'File upload failed': '檔案上傳解析失敗',
+  'Supports PDF, DOCX, PPTX, XLSX, Markdown, LaTeX, code & any file (≤ 25MB)': '支援 PDF / DOCX / PPTX / XLSX / Markdown / LaTeX / 程式碼 / 任意檔案（≤ 25MB）',
 };

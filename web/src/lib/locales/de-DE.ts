@@ -672,4 +672,7 @@ export const DE_DE_LOCALE: Record<string, string> = {
   "Auto-filled context window: {short} ({tokens} tokens · {src})": "Kontextfenster automatisch erkannt: {short} ({tokens} Tokens · {src})",
   "Live API": "Live-API",
   "Catalog": "Katalog",
+  "Skipped files over 25 MB limit: {files}": "Dateien über 25 MB übersprungen: {files}",
+  "File upload failed": "Datei-Upload oder Analyse fehlgeschlagen",
+  "Supports PDF, DOCX, PPTX, XLSX, Markdown, LaTeX, code & any file (≤ 25MB)": "Unterstützt PDF, DOCX, PPTX, XLSX, Markdown, LaTeX, Code & beliebige Dateien (≤ 25 MB)",
 };
