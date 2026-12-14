@@ -27,7 +27,12 @@ const DEFAULT_REMOTE_ORIGINS = ['https://app.shoken.app', 'https://shoken.app'];
 function isLoopbackOrigin(origin: string): boolean {
   try {
     const u = new URL(origin);
-    return u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '[::1]';
+    return (
+      u.hostname === '127.0.0.1' ||
+      u.hostname === 'localhost' ||
+      u.hostname === '[::1]' ||
+      u.hostname === 'local.shoken.app'
+    );
   } catch {
     return false;
   }
@@ -185,7 +190,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     const mcpStatuses = app.mcp.listStatuses();
     return c.json({
       status: 'ok',
-      version: '0.4.3',
+      version: '0.4.4',
       provider: cfg.provider,
       model: cfg.model,
       stats: {

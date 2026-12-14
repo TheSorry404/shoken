@@ -621,7 +621,7 @@ export const App: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard?.writeText('npx shoken --cloud').catch(() => {});
+                    navigator.clipboard?.writeText('npx shoken').catch(() => {});
                     setCopiedCmd(true);
                     setTimeout(() => setCopiedCmd(false), 1500);
                   }}
@@ -632,7 +632,7 @@ export const App: React.FC = () => {
                 </button>
               </div>
               <pre className="font-mono-tech text-[13px] px-3 py-2.5 rounded-xl bg-[var(--bg-recessed)] text-[var(--ink-primary)] m-0 overflow-x-auto">
-                npx shoken --cloud
+                npx shoken
               </pre>
             </div>
 

@@ -7,13 +7,43 @@
 
 ### Run instantly via `npx`
 ```bash
-# Start local engine (http://127.0.0.1:4390)
+# Default: starts local engine on 127.0.0.1:4390 and opens the hosted HTTPS Cloud Shell (https://app.shoken.app)
+# Zero local certs, 100% local SQLite data, MCP tools & API keys
 npx shoken
 
-# Or launch paired with the hosted HTTPS Cloud Shell (https://app.shoken.app)
-# Zero local certs, zero port numbers in the URL bar, 100% local data & keys
-npx shoken --cloud
+# Pure local mode: opens http://127.0.0.1:4390 directly without the Cloud Shell
+npx shoken --local
 ```
+
+### Local HTTPS with `local.shoken.app` (Custom TLS Certificate)
+`local.shoken.app` resolves to `127.0.0.1`. Because `.app` enforces HSTS (HTTPS-only), you can either use the default zero-cert Cloud Shell (`npx shoken`) or bind your own TLS certificate directly to the local daemon:
+
+#### Option 1 — Instant personal dev cert via [`mkcert`](https://github.com/FiloSottile/mkcert)
+```bash
+mkcert -install
+mkcert local.shoken.app
+
+npx shoken --local \
+  --domain local.shoken.app \
+  --tls-cert ./local.shoken.app.pem \
+  --tls-key  ./local.shoken.app-key.pem
+# Opens https://local.shoken.app:4390
+```
+
+#### Option 2 — Publicly trusted Let's Encrypt cert via DNS-01 (no public port 80 required)
+```bash
+# Example using acme.sh + Cloudflare DNS API
+export CF_Token="<your-cloudflare-dns-edit-token>"
+acme.sh --issue --dns dns_cf -d local.shoken.app
+
+npx shoken --local --port 443 \
+  --domain local.shoken.app \
+  --tls-cert ~/.acme.sh/local.shoken.app_ecc/fullchain.cer \
+  --tls-key  ~/.acme.sh/local.shoken.app_ecc/local.shoken.app.key
+# Opens https://local.shoken.app
+```
+
+You can also persist TLS settings via environment variables (`SHOKEN_TLS_CERT`, `SHOKEN_TLS_KEY`, `SHOKEN_DOMAIN`) so `npx shoken --local` uses HTTPS automatically.
 
 ### Run from source
 ```bash
@@ -36,7 +66,7 @@ npx shoken ingest ./data/seed-docs
 ## Architecture
 
 ```
-CLI (`shoken web [--cloud | --tls-cert --tls-key] | run | eval | ingest | mcp`)
+CLI (`shoken web [--local | --cloud | --tls-cert --tls-key --domain] | run | eval | ingest | mcp`)
          │
          ▼
 ┌──────────────────────────────────────────────────────────────────────┐
@@ -86,21 +116,11 @@ CLI (`shoken web [--cloud | --tls-cert --tls-key] | run | eval | ingest | mcp`)
    - KV-cache-safe dynamic `<current_time>` injection (local ISO, weekday, timezone, UTC) keeps temporal awareness sharp without breaking prefix caching.
    - Full UI localization across 8 languages (`zh-CN`, `zh-TW`, `en-US`, `ja-JP`, `ko-KR`, `fr-FR`, `de-DE`, `es-ES`) with browser-language auto-detection on first launch.
 
-## Roadmap & Status
-
-- [x] **Freeform Memory Ingestion & Auto-Atomization**: Paste raw notes, preferences, or rules directly; a background pipeline automatically segments, escapes prompt-boundary XML tags, redacts secrets, enforces OWASP LLM01 injection guards, deduplicates, flags conflicts, classifies tiers (`episodic` / `semantic` / `procedural`), and commits atomic vectors.
-- [x] **Explicit Multi-Skill Pinning (`/` & `@`) in Chat Composer**: Select or `@`/`/`-mention one or more skills as pinned chips in the Web Studio composer (with keyboard navigation & searchable multi-select popover), injecting `<mandatory_skills_directive>` and full Level-2 `SKILL.md` instructions unconditionally.
-- [x] **Richer Browser & Client Context for Diagnostics**: Opt-in, privacy-scrubbed `<client_environment>` telemetry (viewport, timezone, theme, locale, connectivity, studio view, and recent console/network/window error ring buffer — with `#token` and API keys stripped) injected dynamically without busting KV-Cache.
-- [x] **Memory Conflict Resolution & Provenance Diff UI**: Surfaces contradicting active memory entries side-by-side in Memory Cortex with one-click **Keep A**, **Keep B**, **Merge**, or **Dismiss** resolution.
-- [x] **Skill File Watcher & One-Click Git/Registry Import**: Debounced live `fs.watch` hot-reload across registered local skill directories plus HTTPS GitHub repo/tree/blob `SKILL.md` importer with SSRF protection and OWASP LLM01 scanning.
-- [x] **Cross-Session Sub-Agent Workspace Isolation**: Spawn scoped workers in filesystem-isolated copies of the workspace (`shoken__spawn_subagent` or UI drawer), inspect line-by-line unified diffs, and explicitly **Apply** or **Discard** before touching the main workspace.
-- [x] **Automatic Model Context Window Discovery**: Testing a provider connection or fetching live `/models` automatically probes the model's context window (supporting OpenAI-compatible `context_length`, vLLM `max_model_len`, OpenRouter `top_provider`, Ollama `/api/show`, and curated catalog fallback) and auto-fills the per-provider budget.
-
 ## Verification & Testing
 
 ```bash
 npm run typecheck   # Strict TypeScript check across backend + frontend
-npm test            # 29 end-to-end integration tests (MCP, Hybrid RAG, Memory Atomizer & Conflicts, HITL, Safety Judge, Multi-Skill Pinning, Client Telemetry, Context-Window Probing, Sub-Agent Sandboxes, PNA/CORS, Forking, Eval 8/8)
+npm test            # 32 end-to-end integration tests (MCP, Hybrid RAG, Universal PDF/Office/Image Upload, Memory Atomizer & Conflicts, HITL, Safety Judge, Multi-Skill Pinning, O(1) SSE + tool.delta Streaming, Idle Stream Timeout Guard, Context-Window Probing, Sub-Agent Sandboxes, PNA/CORS, Forking, Eval 8/8)
 ```
 
 ## Tech Stack

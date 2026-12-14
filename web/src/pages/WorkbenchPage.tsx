@@ -268,6 +268,7 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   const loadSeqRef = useRef<number>(0);
   const renderedFingerprintRef = useRef<Record<string, string>>({});
   const wireLoadedKeyRef = useRef<string | null>(null);
+  const pendingScrollSessionRef = useRef<string | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const attachInputRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
@@ -463,6 +464,13 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   }, [profileVersion, lang]);
 
   useEffect(() => {
+    if (selectedSessionId) {
+      pendingScrollSessionRef.current = selectedSessionId;
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+    } else {
+      pendingScrollSessionRef.current = null;
+    }
     loadThread(selectedSessionId);
     if (selectedSessionId === null) {
       setGreetingSeed(Math.floor(Math.random() * 10000));
@@ -730,6 +738,27 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
       es.close();
     };
   }, [streamingRunId, selectedSessionId]);
+
+  // Jump cleanly to the very bottom whenever opening any session (completed, failed, or running)
+  useLayoutEffect(() => {
+    if (!selectedSessionId || pendingScrollSessionRef.current !== selectedSessionId) return;
+    if (threadItems.length === 0) return;
+    if (threadItems[0]?.run.sessionId !== selectedSessionId) return;
+    const container = scrollContainerRef.current;
+    if (!container) return;
+
+    const snapBottom = () => {
+      container.scrollTop = container.scrollHeight;
+      lastMainScrollTopRef.current = container.scrollTop;
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+    };
+    snapBottom();
+    pendingScrollSessionRef.current = null;
+    // Follow-up frame snap handles KaTeX / Mermaid / image height settlement cleanly
+    const rafId = requestAnimationFrame(snapBottom);
+    return () => cancelAnimationFrame(rafId);
+  }, [selectedSessionId, threadItems]);
 
   // Smart burst-proof sticky auto-scroll during token streaming
   useLayoutEffect(() => {

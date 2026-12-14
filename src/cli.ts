@@ -14,7 +14,7 @@ const program = new Command();
 program
   .name('shoken')
   .description('Shoken (所見) — Findings-First Deterministic Agent Harness CLI & Web Studio')
-  .version('0.4.3');
+  .version('0.4.4');
 
 function openBrowser(url: string): void {
   const platform = process.platform;
@@ -25,18 +25,22 @@ function openBrowser(url: string): void {
 
 program
   .command('web', { isDefault: true })
-  .description('Start the Shoken Agent Harness engine and serve the Web Studio UI')
+  .description('Start the Shoken Agent Harness engine and open Web Studio (Cloud Shell by default, --local for pure localhost)')
   .option('-p, --port <port>', 'Port to bind', process.env.SHOKEN_PORT || process.env.STRATUM_PORT || '4390')
   .option('-H, --host <host>', 'Host to bind', process.env.SHOKEN_HOST || process.env.STRATUM_HOST || '127.0.0.1')
-  .option('--cloud', 'Auto-open the hosted HTTPS shell (https://app.shoken.app) paired with this local daemon')
-  .option('--tls-cert <file>', 'Optional PEM certificate path to serve local HTTPS directly')
-  .option('--tls-key <file>', 'Optional PEM private key path to serve local HTTPS directly')
+  .option('--local', 'Open the pure-local Web Studio (http://127.0.0.1:<port>) instead of https://app.shoken.app')
+  .option('--cloud', 'Auto-open the hosted HTTPS Cloud Shell (https://app.shoken.app) [default]')
+  .option('--domain <hostname>', 'Public local hostname for TLS URLs (e.g. local.shoken.app)', process.env.SHOKEN_DOMAIN || '')
+  .option('--tls-cert <file>', 'PEM certificate path to serve local HTTPS directly', process.env.SHOKEN_TLS_CERT || '')
+  .option('--tls-key <file>', 'PEM private key path to serve local HTTPS directly', process.env.SHOKEN_TLS_KEY || '')
   .option('--no-open', 'Do not auto-open browser')
   .action(
     async (opts: {
       port: string;
       host: string;
+      local?: boolean;
       cloud?: boolean;
+      domain?: string;
       tlsCert?: string;
       tlsKey?: string;
       open: boolean;
@@ -44,19 +48,31 @@ program
       const port = Number(opts.port) || 4390;
       const host = opts.host || '127.0.0.1';
       const pairingToken = process.env.SHOKEN_TOKEN?.trim() || `shk_${crypto.randomBytes(16).toString('hex')}`;
-      const useTls = Boolean(opts.tlsCert && opts.tlsKey);
+      const tlsCertPath = opts.tlsCert?.trim() || '';
+      const tlsKeyPath = opts.tlsKey?.trim() || '';
+      if (Boolean(tlsCertPath) !== Boolean(tlsKeyPath)) {
+        console.error('[shoken] Both --tls-cert and --tls-key are required to enable local HTTPS.');
+        process.exit(1);
+      }
+      const useTls = Boolean(tlsCertPath && tlsKeyPath);
       const protocol: 'http' | 'https' = useTls ? 'https' : 'http';
+      const inferredDomain =
+        opts.domain?.trim() ||
+        (useTls && /local\.shoken\.app/i.test(tlsCertPath) ? 'local.shoken.app' : '');
+      const displayHost = inferredDomain || host;
+      const portSuffix = (protocol === 'https' && port === 443) || (protocol === 'http' && port === 80) ? '' : `:${port}`;
+      const useCloudShell = opts.cloud ? true : !opts.local && !useTls;
 
       const app = await createShokenApp();
       const httpApp = createHttpApp(app, {
         pairingToken,
-        host,
+        host: displayHost,
         port,
         protocol,
       });
 
       const onListening = () => {
-        const localUrl = `${protocol}://${host}:${port}`;
+        const localUrl = `${protocol}://${displayHost}${portSuffix}`;
         const cloudUrl = `https://app.shoken.app/#token=${encodeURIComponent(pairingToken)}&port=${port}`;
         const statuses = app.mcp.listStatuses();
         const toolCount = app.mcp.listAllTools().length;
@@ -64,8 +80,9 @@ program
         const memCount = app.memory.listMemories().length;
 
         console.log('');
-        console.log('  SHOKEN (所見) // Findings-First Agent Harness Studio v0.4.3');
+        console.log('  SHOKEN (所見) // Findings-First Agent Harness Studio v0.4.4');
         console.log('  ────────────────────────────────────────────────────────────');
+        console.log(`  Launch Mode  : ${useCloudShell ? 'Cloud Shell (default, pass --local for pure localhost)' : useTls ? 'Local HTTPS (custom TLS certificate)' : 'Pure Local (--local)'}`);
         console.log(`  Local Studio : ${localUrl}`);
         console.log(`  Cloud Shell  : ${cloudUrl}`);
         console.log('  GitHub       : https://github.com/TheSorry404/shoken');
@@ -77,7 +94,7 @@ program
         console.log('  Press Ctrl+C to shut down cleanly.\n');
 
         if (opts.open) {
-          openBrowser(opts.cloud ? cloudUrl : localUrl);
+          openBrowser(useCloudShell ? cloudUrl : localUrl);
         }
       };
 
@@ -89,8 +106,8 @@ program
               hostname: host,
               createServer: createHttpsServer,
               serverOptions: {
-                cert: fs.readFileSync(path.resolve(opts.tlsCert!)),
-                key: fs.readFileSync(path.resolve(opts.tlsKey!)),
+                cert: fs.readFileSync(path.resolve(tlsCertPath)),
+                key: fs.readFileSync(path.resolve(tlsKeyPath)),
               },
             },
             onListening
