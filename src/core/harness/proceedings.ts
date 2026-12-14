@@ -14,7 +14,7 @@ import type { ResearchLedgerManager } from './ledger.js';
 import { createLlmProvider, type WireExchangeCapture } from '../llm/provider.js';
 import { buildRuntimeClockBlock } from './clock.js';
 
-function combineSubcallSignal(parent?: AbortSignal, timeoutMs = 45_000): AbortSignal {
+function combineSubcallSignal(parent?: AbortSignal, timeoutMs = 120_000): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
   return parent ? AbortSignal.any([parent, timeout]) : timeout;
 }

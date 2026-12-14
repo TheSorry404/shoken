@@ -105,6 +105,124 @@ function headersToRecord(h: Headers): Record<string, string> {
   return out;
 }
 
+export interface StreamTimeoutOptions {
+  /** Max time waiting for HTTP headers / first byte (ms). Default: 300_000 (5 min for heavy reasoning models). */
+  firstByteMs?: number;
+  /** Max silent gap between chunks during SSE streaming (ms). Default: 120_000 (2 min). */
+  idleChunkMs?: number;
+  /** Absolute upper time cap for a single LLM turn (ms). Default: 900_000 (15 min). */
+  hardCapMs?: number;
+}
+
+export interface StreamTimeoutGuard {
+  readonly signal: AbortSignal;
+  /** Reset the watchdog to `idleChunkMs` (call when streaming begins and on every chunk received). */
+  touch(): void;
+  /** Reset the watchdog back to `firstByteMs` (call before retrying an HTTP request). */
+  resetFirstByte(): void;
+  /** Clear all timers and detach parent signal listeners. Always call in `finally`. */
+  dispose(): void;
+}
+
+/**
+ * Replaces fixed-lifetime `AbortSignal.timeout(120_000)` which killed active reasoning/streaming
+ * responses right at 120s. Instead tracks first-byte wait, resets an idle timer on every chunk
+ * received, enforces a generous hard cap, and propagates user cancellation immediately.
+ */
+export function createStreamTimeoutGuard(
+  parentSignal?: AbortSignal,
+  opts: StreamTimeoutOptions = {}
+): StreamTimeoutGuard {
+  const firstByteMs = Math.max(10, opts.firstByteMs ?? 300_000);
+  const idleChunkMs = Math.max(10, opts.idleChunkMs ?? 120_000);
+  const hardCapMs = Math.max(firstByteMs, opts.hardCapMs ?? 900_000);
+
+  const controller = new AbortController();
+  let disposed = false;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let hardTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimers = () => {
+    if (idleTimer !== null) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+    if (hardTimer !== null) {
+      clearTimeout(hardTimer);
+      hardTimer = null;
+    }
+  };
+
+  const onParentAbort = () => {
+    dispose();
+    if (!controller.signal.aborted) {
+      controller.abort(parentSignal?.reason ?? new Error('LLM request cancelled'));
+    }
+  };
+
+  const armWatchdog = (ms: number, label: string) => {
+    if (disposed || controller.signal.aborted) return;
+    if (idleTimer !== null) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      dispose();
+      if (!controller.signal.aborted) {
+        controller.abort(new Error(label));
+      }
+    }, ms);
+  };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    clearTimers();
+    if (parentSignal) {
+      parentSignal.removeEventListener('abort', onParentAbort);
+    }
+  };
+
+  if (parentSignal) {
+    if (parentSignal.aborted) {
+      disposed = true;
+      controller.abort(parentSignal.reason ?? new Error('LLM request cancelled'));
+      return {
+        signal: controller.signal,
+        touch: () => {},
+        resetFirstByte: () => {},
+        dispose: () => {},
+      };
+    }
+    parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  }
+
+  armWatchdog(
+    firstByteMs,
+    `LLM request timed out after ${Math.round(firstByteMs / 1000)}s waiting for response`
+  );
+  hardTimer = setTimeout(() => {
+    dispose();
+    if (!controller.signal.aborted) {
+      controller.abort(
+        new Error(`LLM turn exceeded hard timeout cap (${Math.round(hardCapMs / 1000)}s)`)
+      );
+    }
+  }, hardCapMs);
+
+  return {
+    signal: controller.signal,
+    touch: () =>
+      armWatchdog(
+        idleChunkMs,
+        `LLM stream stalled with no data for ${Math.round(idleChunkMs / 1000)}s`
+      ),
+    resetFirstByte: () =>
+      armWatchdog(
+        firstByteMs,
+        `LLM request timed out after ${Math.round(firstByteMs / 1000)}s waiting for response`
+      ),
+    dispose,
+  };
+}
+
 export class OpenAICompatibleProvider implements LlmProvider {
   public readonly type: ProviderType = 'openai';
   public readonly model: string;
@@ -189,19 +307,18 @@ export class OpenAICompatibleProvider implements LlmProvider {
       ...(wantsStream ? { stream: true, stream_options: { include_usage: true } } : {}),
     };
 
-    const buildFetchSignal = () => {
-      const timeoutSig = AbortSignal.timeout(120_000);
-      return ctx.signal ? AbortSignal.any([timeoutSig, ctx.signal]) : timeoutSig;
-    };
-
-    const postWithPayload = (payload: Record<string, unknown>) =>
-      fetch(endpoint, {
+    const timeoutGuard = createStreamTimeoutGuard(ctx.signal);
+    const postWithPayload = (payload: Record<string, unknown>) => {
+      timeoutGuard.resetFirstByte();
+      return fetch(endpoint, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
-        signal: buildFetchSignal(),
+        signal: timeoutGuard.signal,
       });
+    };
 
+    try {
     let currentPayload = { ...basePayload };
     let sentBody = JSON.stringify(currentPayload);
     let reqStart = performance.now();
@@ -363,9 +480,11 @@ export class OpenAICompatibleProvider implements LlmProvider {
         }
       };
 
+      timeoutGuard.touch();
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        timeoutGuard.touch();
         const decoded = decoder.decode(value, { stream: true });
         rawResponseBody += decoded;
         buffer += decoded;
@@ -475,6 +594,9 @@ export class OpenAICompatibleProvider implements LlmProvider {
       cachedInputTokens,
       finishReason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
     };
+    } finally {
+      timeoutGuard.dispose();
+    }
   }
 }
 
@@ -573,14 +695,13 @@ export class AnthropicProvider implements LlmProvider {
       ...(wantsStream ? { stream: true } : {}),
     });
     const reqStart = performance.now();
-    const anthropicSignal = ctx.signal
-      ? AbortSignal.any([AbortSignal.timeout(120_000), ctx.signal])
-      : AbortSignal.timeout(120_000);
+    const timeoutGuard = createStreamTimeoutGuard(ctx.signal);
+    try {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: reqHeaders,
       body: sentBody,
-      signal: anthropicSignal,
+      signal: timeoutGuard.signal,
     });
 
     if (!res.ok) {
@@ -666,9 +787,11 @@ export class AnthropicProvider implements LlmProvider {
         }
       };
 
+      timeoutGuard.touch();
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
+        timeoutGuard.touch();
         const decoded = decoder.decode(value, { stream: true });
         rawResponseBody += decoded;
         buffer += decoded;
@@ -767,6 +890,9 @@ export class AnthropicProvider implements LlmProvider {
       cacheCreationTokens,
       finishReason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
     };
+    } finally {
+      timeoutGuard.dispose();
+    }
   }
 }
 

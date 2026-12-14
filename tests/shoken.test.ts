@@ -12,6 +12,7 @@ import {
   extractOllamaShowContextWindow,
   lookupCatalogModelMetadata,
 } from '../src/core/llm/model-metadata.js';
+import { createStreamTimeoutGuard } from '../src/core/llm/provider.js';
 import { scanUntrustedText } from '../src/core/policy/engine.js';
 import { resolveGitSkillRawUrls } from '../src/core/skills/manager.js';
 import { createHttpApp } from '../src/server/app.js';
@@ -1493,5 +1494,55 @@ describe('Shoken Agent Harness End-to-End', () => {
     const userMsg = msgs.find((m) => m.role === 'user');
     assert.equal(userMsg?.images?.[0]?.filename, 'figure.png');
     assert.equal(userMsg?.images?.[0]?.mimeType, 'image/png');
+  });
+
+  it('keeps active SSE streams alive via idle-resetting timeout guard while aborting stalled or cancelled requests', async () => {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    // 1. Active stream touching every 35ms survives well past idleChunkMs=70ms
+    const activeGuard = createStreamTimeoutGuard(undefined, {
+      firstByteMs: 120,
+      idleChunkMs: 70,
+      hardCapMs: 500,
+    });
+    try {
+      for (let i = 0; i < 4; i++) {
+        await sleep(35);
+        activeGuard.touch();
+        assert.equal(activeGuard.signal.aborted, false, `Active stream should not abort at tick ${i}`);
+      }
+    } finally {
+      activeGuard.dispose();
+    }
+
+    // 2. Stalled stream with no touch aborts once idleChunkMs elapses
+    const stalledGuard = createStreamTimeoutGuard(undefined, {
+      firstByteMs: 120,
+      idleChunkMs: 45,
+      hardCapMs: 500,
+    });
+    try {
+      stalledGuard.touch();
+      await sleep(80);
+      assert.equal(stalledGuard.signal.aborted, true, 'Stalled stream must abort after idle window');
+      assert.match(String(stalledGuard.signal.reason), /stalled/i);
+    } finally {
+      stalledGuard.dispose();
+    }
+
+    // 3. Parent user Stop signal propagates immediately
+    const parent = new AbortController();
+    const cancelGuard = createStreamTimeoutGuard(parent.signal, {
+      firstByteMs: 5_000,
+      idleChunkMs: 5_000,
+      hardCapMs: 10_000,
+    });
+    try {
+      parent.abort(new Error('user_cancelled'));
+      assert.equal(cancelGuard.signal.aborted, true);
+      assert.match(String(cancelGuard.signal.reason), /user_cancelled/);
+    } finally {
+      cancelGuard.dispose();
+    }
   });
 });
