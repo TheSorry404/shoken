@@ -20,6 +20,13 @@ import { FindingsProceedingsEngine } from './harness/proceedings.js';
 import { SubagentWorkspaceManager } from './harness/subagent.js';
 import { HarnessRuntime } from './harness/runtime.js';
 import { EvalRunner } from './eval/runner.js';
+import {
+  DEFAULT_PROXY_BYPASS,
+  applyGlobalNetworkProxy,
+  buildChildProxyEnv,
+  getEffectiveNetworkProxyStatus,
+  type EffectiveNetworkProxyStatus,
+} from './network/proxy.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -47,6 +54,7 @@ export interface ShokenApp {
   evalRunner: EvalRunner;
   getProviderConfig: () => ProviderConfig;
   updateProviderConfig: (patch: Partial<ProviderConfig>) => ProviderConfig;
+  getNetworkProxyStatus: () => EffectiveNetworkProxyStatus;
   close: () => void;
 }
 
@@ -89,6 +97,12 @@ export function getDefaultProviderConfig(): ProviderConfig {
     memoryGateThreshold: 0.58,
     strictPolicy: true,
     shareBrowserContext: true,
+    proxyMode:
+      process.env.SHOKEN_PROXY_MODE === 'system' || process.env.SHOKEN_PROXY_MODE === 'custom'
+        ? process.env.SHOKEN_PROXY_MODE
+        : 'direct',
+    proxyUrl: process.env.SHOKEN_PROXY_URL || '',
+    proxyBypass: process.env.SHOKEN_PROXY_BYPASS || DEFAULT_PROXY_BYPASS,
   };
 }
 
@@ -167,6 +181,11 @@ export async function createShokenApp(options: {
   const defaults = getDefaultProviderConfig();
 
   const getProviderConfig = (): ProviderConfig => db.getProviderConfig(defaults);
+  const mcp = new McpHub(db, workspaceDir, () => buildChildProxyEnv(getProviderConfig()));
+
+  // Apply persisted/default network proxy routing immediately at startup
+  applyGlobalNetworkProxy(getProviderConfig());
+
   const updateProviderConfig = (patch: Partial<ProviderConfig>): ProviderConfig => {
     const current = getProviderConfig();
     const next: ProviderConfig = {
@@ -179,6 +198,14 @@ export async function createShokenApp(options: {
         patch.qdrantApiKey === '********' ? current.qdrantApiKey : (patch.qdrantApiKey ?? current.qdrantApiKey),
     };
     db.saveProviderConfig(next);
+    const proxyChanged =
+      (next.proxyMode ?? 'direct') !== (current.proxyMode ?? 'direct') ||
+      (next.proxyUrl ?? '') !== (current.proxyUrl ?? '') ||
+      (next.proxyBypass ?? DEFAULT_PROXY_BYPASS) !== (current.proxyBypass ?? DEFAULT_PROXY_BYPASS);
+    if (proxyChanged) {
+      applyGlobalNetworkProxy(next);
+      void mcp.reconnectStdioServers();
+    }
     return next;
   };
 
@@ -187,7 +214,6 @@ export async function createShokenApp(options: {
   const rag = new HybridRagEngine(db, embeddings, vectorStore);
   const memory = new MemoryManager(db, embeddings);
   const policy = new PolicyEngine(db);
-  const mcp = new McpHub(db, workspaceDir);
   const toolNamer = new ToolAutoNamer(db, getProviderConfig);
 
   // Resolve compiled JS built-in MCP servers inside dist/src/core/mcp/servers
@@ -271,6 +297,7 @@ export async function createShokenApp(options: {
     evalRunner,
     getProviderConfig,
     updateProviderConfig,
+    getNetworkProxyStatus: () => getEffectiveNetworkProxyStatus(getProviderConfig()),
     close: () => {
       skills.stopWatching();
       mcp.closeAll();

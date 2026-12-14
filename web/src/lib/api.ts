@@ -16,9 +16,12 @@ import type {
   MemoryGateEvaluation,
   MemoryTier,
   ModelContextMetadata,
+  NetworkProxyStatus,
+  NetworkProxyTestResult,
   PolicyAction,
   PolicyRule,
   ProviderTestResult,
+  ProxyMode,
   RagDocument,
   RagIngestResult,
   RagSearchResponse,
@@ -502,11 +505,31 @@ export const api = {
     }),
 
   // Settings & Per-Provider Profiles
-  getSettings: () => request<{ settings: SettingsPayload; profiles: SavedProviderProfile[] }>('/api/settings'),
+  getSettings: () =>
+    request<{
+      settings: SettingsPayload;
+      profiles: SavedProviderProfile[];
+      networkStatus?: NetworkProxyStatus;
+    }>('/api/settings'),
   updateSettings: (patch: Partial<SettingsPayload>) =>
-    request<{ settings: SettingsPayload; profiles: SavedProviderProfile[] }>('/api/settings', {
+    request<{
+      settings: SettingsPayload;
+      profiles: SavedProviderProfile[];
+      networkStatus?: NetworkProxyStatus;
+    }>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(patch),
+    }),
+  getNetworkProxyStatus: () => request<{ networkStatus: NetworkProxyStatus }>('/api/network/proxy'),
+  testNetworkProxy: (body: {
+    proxyMode?: ProxyMode;
+    proxyUrl?: string;
+    proxyBypass?: string;
+    targetUrl?: string;
+  }) =>
+    request<NetworkProxyTestResult>('/api/network/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   saveProviderProfile: (
     id: string,

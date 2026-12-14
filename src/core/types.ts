@@ -3,6 +3,7 @@ import { z } from 'zod';
 export type ProviderType = 'demo' | 'openai' | 'anthropic';
 
 export type VectorBackendType = 'sqlite' | 'qdrant';
+export type ProxyMode = 'direct' | 'system' | 'custom';
 export type UiLanguage =
   | 'zh-CN'
   | 'zh-TW'
@@ -59,6 +60,9 @@ export interface ProviderConfig {
   memoryGateThreshold: number;
   strictPolicy: boolean;
   shareBrowserContext?: boolean;
+  proxyMode?: ProxyMode;
+  proxyUrl?: string;
+  proxyBypass?: string;
 }
 
 export interface SavedProviderProfile {

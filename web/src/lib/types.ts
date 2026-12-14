@@ -329,6 +329,7 @@ export interface RagRetrievedChunk {
 }
 
 export type VectorBackendType = 'sqlite' | 'qdrant';
+export type ProxyMode = 'direct' | 'system' | 'custom';
 export type UiLanguage =
   | 'zh-CN'
   | 'zh-TW'
@@ -632,6 +633,32 @@ export interface SettingsPayload {
   memoryGateThreshold: number;
   strictPolicy: boolean;
   shareBrowserContext?: boolean;
+  proxyMode?: ProxyMode;
+  proxyUrl?: string;
+  proxyBypass?: string;
+}
+
+export interface NetworkProxyStatus {
+  mode: ProxyMode;
+  active: boolean;
+  source: 'direct' | 'custom' | 'env' | 'windows' | 'macos' | 'none';
+  displayProxyUrl: string | null;
+  noProxy: string;
+  detectedSystemProxy: {
+    source: 'env' | 'windows' | 'macos' | 'none';
+    displayUrl: string | null;
+  };
+  error?: string;
+}
+
+export interface NetworkProxyTestResult {
+  ok: boolean;
+  targetUrl: string;
+  statusCode?: number;
+  latencyMs: number;
+  viaProxy: boolean;
+  proxyDisplayUrl: string | null;
+  error?: string;
 }
 
 export interface RagIngestResult {

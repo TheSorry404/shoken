@@ -13,6 +13,7 @@ import {
   FileUp,
   FlaskConical,
   Globe,
+  Network,
   PanelLeft,
   Plus,
   RefreshCw,
@@ -38,8 +39,11 @@ import { EvalDiffPage } from './EvalDiffPage';
 import type {
   InstructionFile,
   ModelContextMetadata,
+  NetworkProxyStatus,
+  NetworkProxyTestResult,
   ProviderTestResult,
   ProviderType,
+  ProxyMode,
   ReplyLanguage,
   SavedProviderProfile,
   SettingsPayload,
@@ -63,13 +67,13 @@ function formatContextWindowShort(tokens: number): string {
 }
 
 export type SettingsNavShortcut =
-  | { kind: 'general'; sub: 'profile' | 'language' | 'runtime' | 'instructions' }
+  | { kind: 'general'; sub: 'profile' | 'language' | 'network' | 'runtime' | 'instructions' }
   | { kind: 'retrieval'; sub: 'vector' | 'embedding' }
   | { kind: 'data'; sub: 'rag' | 'memory' }
   | { kind: 'eval' }
   | { kind: 'provider'; id: string };
 
-type SectionId = 'providers' | 'runtime' | 'profile' | 'language' | 'instructions' | 'knowledge' | 'eval';
+type SectionId = 'providers' | 'runtime' | 'profile' | 'language' | 'network' | 'instructions' | 'knowledge' | 'eval';
 type KnowledgeSubTab = 'rag' | 'memory' | 'vectors';
 
 const CONTEXT_PRESETS = [
@@ -163,6 +167,18 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [previewInstrId, setPreviewInstrId] = useState<string | null>(null);
   const instrFileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Network & Proxy
+  const [networkStatus, setNetworkStatus] = useState<NetworkProxyStatus | null>(null);
+  const [draftProxyMode, setDraftProxyMode] = useState<ProxyMode>('direct');
+  const [draftProxyUrl, setDraftProxyUrl] = useState('');
+  const [draftProxyBypass, setDraftProxyBypass] = useState('localhost,127.0.0.1,::1,local.shoken.app');
+  const [proxyTestTarget, setProxyTestTarget] = useState('https://api.github.com');
+  const [testingProxy, setTestingProxy] = useState(false);
+  const [proxyTestResult, setProxyTestResult] = useState<NetworkProxyTestResult | null>(null);
+  const [savingProxy, setSavingProxy] = useState(false);
+  const [refreshingProxy, setRefreshingProxy] = useState(false);
+  const [proxySaveError, setProxySaveError] = useState<string | null>(null);
+
   const profileById = useMemo(() => new Map(profiles.map((p) => [p.id, p])), [profiles]);
   const customProfiles = useMemo(
     () => profiles.filter((p) => p.custom && !PROVIDER_PRESETS.some((pr) => pr.id === p.id)),
@@ -243,6 +259,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     api.getSettings().then((res) => {
       setSettings(res.settings);
       setProfiles(res.profiles);
+      if (res.networkStatus) setNetworkStatus(res.networkStatus);
+      setDraftProxyMode(res.settings.proxyMode ?? 'direct');
+      setDraftProxyUrl(res.settings.proxyUrl ?? '');
+      setDraftProxyBypass(res.settings.proxyBypass ?? 'localhost,127.0.0.1,::1,local.shoken.app');
       const active =
         res.settings.providerPreset ||
         PROVIDER_PRESETS.find((p) => p.apiBase && p.apiBase === res.settings.apiBase)?.id ||
@@ -270,6 +290,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     if (patch.uiLanguage) onUiLanguageChange(patch.uiLanguage);
     const res = await api.updateSettings(patch);
     setSettings(res.settings);
+    if (res.networkStatus) setNetworkStatus(res.networkStatus);
     onRefreshHealth();
     onProfileChanged?.();
     if (toastMsg) showToast(toastMsg);
@@ -539,6 +560,90 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     await persistSettings({ instructionFiles: updated }, bi('已移除文件', 'Removed file'));
   };
 
+  const handleRefreshNetworkStatus = async () => {
+    if (refreshingProxy) return;
+    setRefreshingProxy(true);
+    try {
+      const res = await api.getNetworkProxyStatus();
+      setNetworkStatus(res.networkStatus);
+    } finally {
+      setRefreshingProxy(false);
+    }
+  };
+
+  const handleSaveNetworkProxy = async () => {
+    if (!settings || savingProxy) return;
+    setSavingProxy(true);
+    setProxySaveError(null);
+    try {
+      const res = await api.updateSettings({
+        proxyMode: draftProxyMode,
+        proxyUrl: draftProxyUrl,
+        proxyBypass: draftProxyBypass,
+      });
+      setSettings(res.settings);
+      if (res.networkStatus) setNetworkStatus(res.networkStatus);
+      setDraftProxyMode(res.settings.proxyMode ?? 'direct');
+      setDraftProxyUrl(res.settings.proxyUrl ?? '');
+      setDraftProxyBypass(res.settings.proxyBypass ?? 'localhost,127.0.0.1,::1,local.shoken.app');
+      showToast(bi('网络代理配置已生效', 'Network proxy settings applied'));
+    } catch (err) {
+      setProxySaveError(err instanceof Error ? err.message : bi('保存失败', 'Failed to save'));
+    } finally {
+      setSavingProxy(false);
+    }
+  };
+
+  const handleTestNetworkProxy = async () => {
+    if (testingProxy) return;
+    setTestingProxy(true);
+    setProxyTestResult(null);
+    setProxySaveError(null);
+    try {
+      const res = await api.testNetworkProxy({
+        proxyMode: draftProxyMode,
+        proxyUrl: draftProxyUrl,
+        proxyBypass: draftProxyBypass,
+        targetUrl: proxyTestTarget.trim() || 'https://api.github.com',
+      });
+      setProxyTestResult(res);
+    } catch (err) {
+      setProxyTestResult({
+        ok: false,
+        targetUrl: proxyTestTarget.trim() || 'https://api.github.com',
+        latencyMs: 0,
+        viaProxy: false,
+        proxyDisplayUrl: null,
+        error: err instanceof Error ? err.message : bi('测试失败', 'Check failed'),
+      });
+    } finally {
+      setTestingProxy(false);
+    }
+  };
+
+  const handleAppendCnBypass = () => {
+    const cnHosts = [
+      'api.deepseek.com',
+      'api.kimi.com',
+      'dashscope.aliyuncs.com',
+      'open.bigmodel.cn',
+      'ark.cn-beijing.volces.com',
+    ];
+    const current = draftProxyBypass
+      .split(/[,;\s]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const seen = new Set(current.map((s) => s.toLowerCase()));
+    const merged = [...current];
+    for (const h of cnHosts) {
+      if (!seen.has(h)) {
+        seen.add(h);
+        merged.push(h);
+      }
+    }
+    setDraftProxyBypass(merged.join(','));
+  };
+
   if (!settings) return null;
 
   const modelChoices = editingProviderId
@@ -584,6 +689,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     { id: 'runtime', zh: '推理与标题', en: 'Inference', icon: Sliders },
     { id: 'profile', zh: '个人档案', en: 'Profile', icon: User },
     { id: 'language', zh: '语言与外观', en: 'Appearance', icon: Globe },
+    { id: 'network', zh: '网络与代理', en: 'Network & Proxy', icon: Network },
     { id: 'instructions', zh: '全局指令', en: 'Instructions', icon: FileCode2 },
     { id: 'knowledge', zh: '知识与检索', en: 'Knowledge', icon: Database },
     { id: 'eval', zh: '能力评测', en: 'Evaluate', icon: FlaskConical },
@@ -633,6 +739,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </span>
                 {item.id === 'instructions' && enabledInstrCount > 0 && (
                   <span className="font-mono-tech text-[11px] text-[var(--ink-muted)]">{enabledInstrCount}</span>
+                )}
+                {item.id === 'network' && networkStatus?.active && (
+                  <span className="w-2 h-2 rounded-full bg-[var(--accent-ok)] shrink-0" />
                 )}
               </button>
             );
@@ -1772,6 +1881,328 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                       ))}
                     </div>
                   </div>
+                </div>
+              </div>
+            )}
+
+            {/* ========= 4b. 网络与代理 ========= */}
+            {section === 'network' && (
+              <div className="space-y-5">
+                <div className="flex items-center justify-between gap-4 flex-wrap">
+                  <h1 className="text-[20px] font-semibold">{bi('网络与代理', 'Network & Proxy')}</h1>
+                  <button
+                    type="button"
+                    onClick={handleSaveNetworkProxy}
+                    disabled={savingProxy}
+                    className="px-4 py-2 rounded-xl text-[13px] font-medium bg-[var(--ink-primary)] text-[var(--bg-surface)] inline-flex items-center gap-1.5 btn-press cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingProxy ? bi('保存中...', 'Saving...') : bi('保存并生效', 'Save & Apply')}
+                  </button>
+                </div>
+
+                {/* 当前生效状态与路由模式 */}
+                <div className="surface-card rounded-2xl p-6 space-y-5">
+                  <div className="flex items-center justify-between gap-3 flex-wrap px-3.5 py-2.5 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)]">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className={`w-2 h-2 rounded-full shrink-0 ${
+                          networkStatus?.active ? 'bg-[var(--accent-ok)]' : 'bg-[var(--ink-muted)]'
+                        }`}
+                      />
+                      <span className="text-[13px] font-medium truncate">
+                        {networkStatus?.active && networkStatus.displayProxyUrl
+                          ? tf('当前生效：代理 {url}', 'Active: Proxy {url}', {
+                              url: networkStatus.displayProxyUrl,
+                            })
+                          : bi('当前生效：直连', 'Active: Direct')}
+                      </span>
+                      {networkStatus && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-surface)] text-[var(--ink-secondary)] border border-[var(--border-subtle)] shrink-0">
+                          {networkStatus.source === 'direct'
+                            ? bi('直连', 'Direct')
+                            : networkStatus.source === 'custom'
+                              ? bi('自定义', 'Custom')
+                              : networkStatus.source === 'env'
+                                ? bi('环境变量', 'Environment')
+                                : networkStatus.source === 'windows'
+                                  ? bi('Windows 系统代理', 'Windows System Proxy')
+                                  : networkStatus.source === 'macos'
+                                    ? bi('macOS 系统代理', 'macOS System Proxy')
+                                    : bi('未检测到系统代理（已回退直连）', 'No system proxy detected (direct fallback)')}
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleRefreshNetworkStatus}
+                      disabled={refreshingProxy}
+                      title={bi('重新检测系统代理', 'Re-detect system proxy')}
+                      className="p-1.5 rounded-lg text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] cursor-pointer transition"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${refreshingProxy ? 'animate-spin' : ''}`} />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {(
+                      [
+                        {
+                          id: 'direct',
+                          zh: '直连',
+                          en: 'Direct',
+                          descZh: '忽略系统与环境代理',
+                          descEn: 'Bypass system & env proxies',
+                        },
+                        {
+                          id: 'system',
+                          zh: '跟随系统',
+                          en: 'System Proxy',
+                          descZh: '自动读取系统或环境变量',
+                          descEn: 'Use OS or environment proxy',
+                        },
+                        {
+                          id: 'custom',
+                          zh: '自定义代理',
+                          en: 'Custom Proxy',
+                          descZh: '指定 HTTP/HTTPS 代理地址',
+                          descEn: 'Specify HTTP/HTTPS proxy URL',
+                        },
+                      ] as Array<{
+                        id: ProxyMode;
+                        zh: string;
+                        en: string;
+                        descZh: string;
+                        descEn: string;
+                      }>
+                    ).map((opt) => {
+                      const selected = draftProxyMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setDraftProxyMode(opt.id);
+                            setProxySaveError(null);
+                            setProxyTestResult(null);
+                            if (
+                              opt.id === 'custom' &&
+                              !draftProxyUrl.trim() &&
+                              networkStatus?.detectedSystemProxy.displayUrl &&
+                              !networkStatus.detectedSystemProxy.displayUrl.includes('****')
+                            ) {
+                              setDraftProxyUrl(networkStatus.detectedSystemProxy.displayUrl);
+                            }
+                          }}
+                          className={`text-left p-3.5 rounded-xl border transition btn-press cursor-pointer space-y-1 ${
+                            selected
+                              ? 'border-[var(--accent-primary)] bg-[var(--accent-primary-soft)]'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[var(--border-strong)]'
+                          }`}
+                        >
+                          <div
+                            className={`text-[13.5px] font-semibold ${
+                              selected ? 'text-[var(--accent-primary)]' : 'text-[var(--ink-primary)]'
+                            }`}
+                          >
+                            {bi(opt.zh, opt.en)}
+                          </div>
+                          <div className="text-[11.5px] text-[var(--ink-muted)] leading-snug">
+                            {bi(opt.descZh, opt.descEn)}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {draftProxyMode === 'system' && (
+                    <div className="pt-4 hairline-t text-[12.5px] text-[var(--ink-secondary)]">
+                      {networkStatus?.detectedSystemProxy.displayUrl ? (
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <CheckCircle2 className="w-4 h-4 text-[var(--accent-ok)] shrink-0" />
+                          <span className="font-mono-tech">
+                            {tf('已检测到系统代理：{url}', 'Detected system proxy: {url}', {
+                              url: networkStatus.detectedSystemProxy.displayUrl,
+                            })}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-[var(--ink-muted)]">
+                          {bi(
+                            '未检测到已启用的系统代理或环境变量，当前将自动直连。',
+                            'No active system or environment proxy detected; traffic will connect directly.'
+                          )}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {draftProxyMode === 'custom' && (
+                    <div className="pt-4 hairline-t space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <label className="text-[13px] font-medium">{bi('代理地址', 'Proxy URL')}</label>
+                        <div className="flex items-center gap-1.5">
+                          {['http://127.0.0.1:7890', 'http://127.0.0.1:7897', 'http://127.0.0.1:10809'].map(
+                            (presetUrl) => (
+                              <button
+                                key={presetUrl}
+                                type="button"
+                                onClick={() => {
+                                  setDraftProxyUrl(presetUrl);
+                                  setProxySaveError(null);
+                                }}
+                                className="font-mono-tech text-[11px] px-2 py-0.5 rounded-md bg-[var(--bg-recessed)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] cursor-pointer transition"
+                              >
+                                :{presetUrl.split(':').pop()}
+                              </button>
+                            )
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        value={draftProxyUrl}
+                        onChange={(e) => {
+                          setDraftProxyUrl(e.target.value);
+                          setProxySaveError(null);
+                        }}
+                        placeholder="http://127.0.0.1:7890"
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] font-mono-tech text-[13px]"
+                      />
+                      <div className="text-[11.5px] text-[var(--ink-muted)]">
+                        {bi(
+                          '支持 http:// 与 https://；Clash / v2rayN 等请填写混合端口的 http:// 地址',
+                          'Supports http:// and https://; use the HTTP mixed port for Clash or v2rayN'
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {draftProxyMode !== 'direct' && (
+                    <div className="pt-4 hairline-t space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <label className="text-[13px] font-medium">
+                          {bi('直连绕过列表（NO_PROXY）', 'Bypass List (NO_PROXY)')}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={handleAppendCnBypass}
+                          className="text-[11.5px] px-2.5 py-1 rounded-lg bg-[var(--bg-recessed)] hover:bg-[var(--bg-hover)] text-[var(--ink-secondary)] cursor-pointer transition"
+                        >
+                          + {bi('追加国内常用直连域', 'Add CN APIs')}
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        value={draftProxyBypass}
+                        onChange={(e) => setDraftProxyBypass(e.target.value)}
+                        placeholder="localhost,127.0.0.1,::1,local.shoken.app,api.deepseek.com"
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] font-mono-tech text-[12.5px]"
+                      />
+                      <div className="text-[11.5px] text-[var(--ink-muted)]">
+                        {bi(
+                          '逗号分隔的域名或 IP 将跳过代理，直接连接',
+                          'Comma-separated hosts or IPs that connect directly'
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {proxySaveError && (
+                    <div className="px-3.5 py-2.5 rounded-xl bg-[var(--accent-danger-soft)] text-[var(--accent-danger)] text-[12.5px] flex items-center gap-2">
+                      <XCircle className="w-4 h-4 shrink-0" />
+                      <span>{proxySaveError}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* 连通性测试 */}
+                <div className="surface-card rounded-2xl p-6 space-y-4">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <span className="text-[14px] font-semibold">{bi('连通性测试', 'Connectivity Test')}</span>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {['https://api.github.com', 'https://api.openai.com', 'https://export.arxiv.org'].map(
+                        (target) => (
+                          <button
+                            key={target}
+                            type="button"
+                            onClick={() => setProxyTestTarget(target)}
+                            className={`font-mono-tech text-[11px] px-2 py-0.5 rounded-md cursor-pointer transition ${
+                              proxyTestTarget === target
+                                ? 'bg-[var(--accent-primary-soft)] text-[var(--accent-primary)]'
+                                : 'bg-[var(--bg-recessed)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]'
+                            }`}
+                          >
+                            {target.replace(/^https?:\/\//, '')}
+                          </button>
+                        )
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={proxyTestTarget}
+                      onChange={(e) => setProxyTestTarget(e.target.value)}
+                      placeholder="https://api.github.com"
+                      className="flex-1 min-w-0 px-3.5 py-2 rounded-xl bg-[var(--bg-recessed)] border border-[var(--border-subtle)] font-mono-tech text-[12.5px]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleTestNetworkProxy}
+                      disabled={testingProxy}
+                      className="px-3.5 py-2 rounded-xl text-[12.5px] font-medium border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)] inline-flex items-center gap-1.5 shrink-0 btn-press cursor-pointer disabled:opacity-50"
+                    >
+                      <Activity className={`w-3.5 h-3.5 ${testingProxy ? 'animate-pulse' : ''}`} />
+                      {testingProxy ? bi('测试中...', 'Testing...') : bi('测试连接', 'Test Connection')}
+                    </button>
+                  </div>
+
+                  {proxyTestResult && (
+                    <div
+                      className={`px-3.5 py-2.5 rounded-xl text-[12.5px] flex items-center gap-2 ${
+                        proxyTestResult.ok
+                          ? 'bg-[var(--accent-ok-soft)] text-[var(--accent-ok)]'
+                          : 'bg-[var(--accent-danger-soft)] text-[var(--accent-danger)]'
+                      }`}
+                    >
+                      {proxyTestResult.ok ? (
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <XCircle className="w-4 h-4 shrink-0" />
+                      )}
+                      <span className="break-all">
+                        {proxyTestResult.ok
+                          ? proxyTestResult.viaProxy && proxyTestResult.proxyDisplayUrl
+                            ? tf(
+                                '连接成功 · HTTP {status} · {ms}ms · 经由代理 {proxy}',
+                                'Connected · HTTP {status} · {ms}ms · via {proxy}',
+                                {
+                                  status: proxyTestResult.statusCode ?? 200,
+                                  ms: proxyTestResult.latencyMs,
+                                  proxy: proxyTestResult.proxyDisplayUrl,
+                                }
+                              )
+                            : tf(
+                                '连接成功 · HTTP {status} · {ms}ms · 直连',
+                                'Connected · HTTP {status} · {ms}ms · direct',
+                                {
+                                  status: proxyTestResult.statusCode ?? 200,
+                                  ms: proxyTestResult.latencyMs,
+                                }
+                              )
+                          : tf(
+                              '连接失败 ({ms}ms)：{err}',
+                              'Connection failed ({ms}ms): {err}',
+                              {
+                                ms: proxyTestResult.latencyMs,
+                                err: proxyTestResult.error || bi('连接失败', 'Connection failed'),
+                              }
+                            )}
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

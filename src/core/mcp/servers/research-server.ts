@@ -2,6 +2,9 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
+import { applyNetworkProxyFromEnv } from '../../network/proxy.js';
+
+applyNetworkProxyFromEnv();
 
 const WORKSPACE_ROOT = path.resolve(
   process.env.SHOKEN_WORKSPACE_DIR || path.join(process.cwd(), 'data', 'workspace')

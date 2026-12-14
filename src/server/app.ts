@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { CreateRunInputSchema, ForkRunInputSchema } from '../core/types.js';
 import type { ShokenApp } from '../core/context.js';
 import { extractUploadedFile } from '../core/files/extractor.js';
+import { normalizeProxyUrl, testNetworkProxy } from '../core/network/proxy.js';
 import {
   extractModelMetadataFromObject,
   lookupCatalogModelMetadata,
@@ -57,6 +58,20 @@ const MIME_BY_EXT: Record<string, string> = {
   '.woff': 'font/woff',
   '.ttf': 'font/ttf',
 };
+
+function sanitizeNetworkStatusForClient(
+  status: ReturnType<ShokenApp['getNetworkProxyStatus']>
+) {
+  return {
+    mode: status.mode,
+    active: status.active,
+    source: status.source,
+    displayProxyUrl: status.displayProxyUrl,
+    noProxy: status.noProxy,
+    detectedSystemProxy: status.detectedSystemProxy,
+    ...(status.error ? { error: status.error } : {}),
+  };
+}
 
 function sanitizeConfigForClient(cfg: ReturnType<ShokenApp['getProviderConfig']>) {
   return {
@@ -190,7 +205,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     const mcpStatuses = app.mcp.listStatuses();
     return c.json({
       status: 'ok',
-      version: '0.4.4',
+      version: '0.4.5',
       provider: cfg.provider,
       model: cfg.model,
       stats: {
@@ -1060,6 +1075,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     return c.json({
       settings: sanitizeConfigForClient(app.getProviderConfig()),
       profiles,
+      networkStatus: sanitizeNetworkStatusForClient(app.getNetworkProxyStatus()),
     });
   });
 
@@ -1117,8 +1133,24 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
         memoryGateThreshold: z.number().min(0.2).max(0.95).optional(),
         strictPolicy: z.boolean().optional(),
         shareBrowserContext: z.boolean().optional(),
+        proxyMode: z.enum(['direct', 'system', 'custom']).optional(),
+        proxyUrl: z.string().max(512).optional(),
+        proxyBypass: z.string().max(2000).optional(),
       })
       .parse(await c.req.json());
+
+    const currentCfg = app.getProviderConfig();
+    const nextProxyMode = body.proxyMode ?? currentCfg.proxyMode ?? 'direct';
+    const nextProxyUrlRaw = body.proxyUrl !== undefined ? body.proxyUrl : (currentCfg.proxyUrl ?? '');
+    if (nextProxyMode === 'custom') {
+      const check = normalizeProxyUrl(nextProxyUrlRaw);
+      if (!check.ok) {
+        return c.json({ error: check.error }, 400);
+      }
+      body.proxyUrl = check.url;
+    } else if (body.proxyUrl !== undefined) {
+      body.proxyUrl = body.proxyUrl.trim();
+    }
 
     const effectiveApiKey =
       body.apiKey === '********'
@@ -1131,7 +1163,38 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     });
 
     const profiles = Object.values(app.db.getProviderProfiles()).map(sanitizeProfileForClient);
-    return c.json({ settings: sanitizeConfigForClient(next), profiles });
+    return c.json({
+      settings: sanitizeConfigForClient(next),
+      profiles,
+      networkStatus: sanitizeNetworkStatusForClient(app.getNetworkProxyStatus()),
+    });
+  });
+
+  // ---- Network & Proxy Diagnostics ----
+  api.get('/api/network/proxy', (c) => {
+    return c.json({ networkStatus: sanitizeNetworkStatusForClient(app.getNetworkProxyStatus()) });
+  });
+
+  api.post('/api/network/test', async (c) => {
+    const body = z
+      .object({
+        proxyMode: z.enum(['direct', 'system', 'custom']).optional(),
+        proxyUrl: z.string().max(512).optional(),
+        proxyBypass: z.string().max(2000).optional(),
+        targetUrl: z.string().max(512).optional(),
+      })
+      .parse(await c.req.json());
+
+    const cur = app.getProviderConfig();
+    const result = await testNetworkProxy(
+      {
+        proxyMode: body.proxyMode ?? cur.proxyMode ?? 'direct',
+        proxyUrl: body.proxyUrl !== undefined ? body.proxyUrl : (cur.proxyUrl ?? ''),
+        proxyBypass: body.proxyBypass !== undefined ? body.proxyBypass : (cur.proxyBypass ?? ''),
+      },
+      body.targetUrl
+    );
+    return c.json(result);
   });
 
   api.put('/api/providers/profiles/:id', async (c) => {

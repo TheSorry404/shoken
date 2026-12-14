@@ -20,7 +20,8 @@ class StdioMcpConnection {
 
   constructor(
     private readonly config: McpServerConfig,
-    private readonly extraEnv: Record<string, string> = {}
+    private readonly extraEnv: Record<string, string> = {},
+    private readonly envFactory?: () => NodeJS.ProcessEnv
   ) {}
 
   async connect(): Promise<void> {
@@ -30,9 +31,10 @@ class StdioMcpConnection {
     }
 
     const start = performance.now();
+    const baseEnv = this.envFactory ? this.envFactory() : { ...process.env };
     this.proc = spawn(this.config.command, this.config.args ?? [], {
       cwd: this.config.cwd || process.cwd(),
-      env: { ...process.env, ...this.extraEnv },
+      env: { ...baseEnv, ...this.extraEnv },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -237,7 +239,8 @@ export class McpHub {
 
   constructor(
     private readonly db: ShokenDatabase,
-    private readonly workspaceDir: string
+    private readonly workspaceDir: string,
+    private readonly envFactory?: () => NodeJS.ProcessEnv
   ) {}
 
   ensureBuiltinServers(serverScripts: {
@@ -291,6 +294,18 @@ export class McpHub {
     }
   }
 
+  async reconnectStdioServers(): Promise<void> {
+    const configs = this.db.listMcpServers().filter((c) => c.enabled && c.transport === 'stdio');
+    for (const cfg of configs) {
+      if (!this.connections.has(cfg.id)) continue;
+      try {
+        await this.connectServer(cfg);
+      } catch {
+        // Non-fatal: server error is recorded on status
+      }
+    }
+  }
+
   async connectAll(): Promise<McpServerStatus[]> {
     const configs = this.db.listMcpServers();
     const statuses: McpServerStatus[] = [];
@@ -315,7 +330,7 @@ export class McpHub {
     this.disconnectServer(cfg.id);
     const conn =
       cfg.transport === 'stdio'
-        ? new StdioMcpConnection(cfg, { SHOKEN_WORKSPACE_DIR: this.workspaceDir })
+        ? new StdioMcpConnection(cfg, { SHOKEN_WORKSPACE_DIR: this.workspaceDir }, this.envFactory)
         : new HttpMcpConnection(cfg);
     this.connections.set(cfg.id, conn);
 

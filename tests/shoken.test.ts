@@ -13,6 +13,12 @@ import {
   lookupCatalogModelMetadata,
 } from '../src/core/llm/model-metadata.js';
 import { createStreamTimeoutGuard, OpenAICompatibleProvider } from '../src/core/llm/provider.js';
+import {
+  buildChildProxyEnv,
+  isHostBypassed,
+  maskProxyUrlForDisplay,
+  normalizeProxyUrl,
+} from '../src/core/network/proxy.js';
 import { scanUntrustedText } from '../src/core/policy/engine.js';
 import { resolveGitSkillRawUrls } from '../src/core/skills/manager.js';
 import { createHttpApp } from '../src/server/app.js';
@@ -1647,5 +1653,157 @@ describe('Shoken Agent Harness End-to-End', () => {
     );
     const completed = await app.runtime.awaitRun(run.id);
     assert.equal(completed.status, 'completed');
+  });
+
+  it('routes fetch and MCP child env dynamically through direct/system/custom proxy modes with bypass & test endpoint', async () => {
+    // 1. Validation, masking, and NO_PROXY host matching
+    assert.deepEqual(normalizeProxyUrl('127.0.0.1:7890'), { ok: true, url: 'http://127.0.0.1:7890' });
+    assert.equal(
+      maskProxyUrlForDisplay('http://alice:supersecret@127.0.0.1:7890'),
+      'http://alice:****@127.0.0.1:7890'
+    );
+    const socksErr = normalizeProxyUrl('socks5://127.0.0.1:1080');
+    assert.equal(socksErr.ok, false);
+    assert.equal(normalizeProxyUrl('   ').ok, false);
+
+    assert.equal(isHostBypassed('127.0.0.1', 'localhost,127.0.0.1,::1'), true);
+    assert.equal(isHostBypassed('api.deepseek.com', 'deepseek.com'), true);
+    assert.equal(isHostBypassed('api.openai.com', 'localhost,api.deepseek.com'), false);
+
+    // 2. Child stdio MCP env propagation
+    const proxyChildEnv = buildChildProxyEnv(
+      { proxyMode: 'custom', proxyUrl: 'http://127.0.0.1:7897', proxyBypass: 'localhost,api.kimi.com' },
+      { PATH: '/usr/bin' }
+    );
+    assert.equal(proxyChildEnv.HTTP_PROXY, 'http://127.0.0.1:7897');
+    assert.equal(proxyChildEnv.HTTPS_PROXY, 'http://127.0.0.1:7897');
+    assert.equal(proxyChildEnv.NODE_USE_ENV_PROXY, '1');
+    assert.equal(proxyChildEnv.SHOKEN_PROXY_MODE, 'custom');
+    assert.ok(proxyChildEnv.NO_PROXY?.includes('api.kimi.com'));
+
+    const directChildEnv = buildChildProxyEnv(
+      { proxyMode: 'direct', proxyUrl: '', proxyBypass: '' },
+      { PATH: '/usr/bin', HTTP_PROXY: 'http://127.0.0.1:9999', HTTPS_PROXY: 'http://127.0.0.1:9999' }
+    );
+    assert.equal(directChildEnv.HTTP_PROXY, undefined);
+    assert.equal(directChildEnv.HTTPS_PROXY, undefined);
+    assert.equal(directChildEnv.NODE_USE_ENV_PROXY, '0');
+    assert.equal(directChildEnv.SHOKEN_PROXY_MODE, 'direct');
+
+    // 3. Real local HTTP proxy + local direct target server
+    const proxiedUrls: string[] = [];
+    const proxyServer = http.createServer((req, res) => {
+      proxiedUrls.push(req.url || '');
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end(`VIA_PROXY:${req.url}`);
+    });
+    const directServer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('DIRECT_OK');
+    });
+
+    await new Promise<void>((resolve) => proxyServer.listen(0, '127.0.0.1', () => resolve()));
+    await new Promise<void>((resolve) => directServer.listen(0, '127.0.0.1', () => resolve()));
+    const proxyPort = (proxyServer.address() as { port: number }).port;
+    const directPort = (directServer.address() as { port: number }).port;
+    const proxyUrl = `http://127.0.0.1:${proxyPort}`;
+    const httpApp = createHttpApp(app);
+
+    try {
+      // Reject socks5 via PUT /api/settings
+      const badRes = await httpApp.request('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ proxyMode: 'custom', proxyUrl: 'socks5://127.0.0.1:1080' }),
+      });
+      assert.equal(badRes.status, 400);
+
+      // Enable custom HTTP proxy dynamically without restart
+      const setRes = await httpApp.request('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          proxyMode: 'custom',
+          proxyUrl: `127.0.0.1:${proxyPort}`,
+          proxyBypass: 'localhost,127.0.0.1,::1,local.shoken.app',
+        }),
+      });
+      assert.equal(setRes.status, 200);
+      const setData = (await setRes.json()) as {
+        settings: { proxyMode: string; proxyUrl: string };
+        networkStatus: { active: boolean; source: string; displayProxyUrl: string | null };
+      };
+      assert.equal(setData.settings.proxyMode, 'custom');
+      assert.equal(setData.settings.proxyUrl, proxyUrl);
+      assert.equal(setData.networkStatus.active, true);
+      assert.equal(setData.networkStatus.source, 'custom');
+      assert.equal(setData.networkStatus.displayProxyUrl, proxyUrl);
+
+      // Verify Node built-in global fetch now routes through the custom HTTP proxy
+      const probeRes = await fetch('http://shoken-proxy-probe.invalid/ping');
+      assert.equal(probeRes.status, 200);
+      const probeBody = await probeRes.text();
+      assert.equal(probeBody, 'VIA_PROXY:http://shoken-proxy-probe.invalid/ping');
+      assert.equal(proxiedUrls.length, 1);
+
+      // Verify POST /api/network/test probes through draft proxy
+      const testViaProxy = await httpApp.request('/api/network/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          proxyMode: 'custom',
+          proxyUrl,
+          targetUrl: 'http://shoken-proxy-probe.invalid/check',
+        }),
+      });
+      assert.equal(testViaProxy.status, 200);
+      const testViaProxyData = (await testViaProxy.json()) as {
+        ok: boolean;
+        statusCode?: number;
+        viaProxy: boolean;
+        proxyDisplayUrl: string | null;
+      };
+      assert.equal(testViaProxyData.ok, true);
+      assert.equal(testViaProxyData.statusCode, 200);
+      assert.equal(testViaProxyData.viaProxy, true);
+      assert.equal(testViaProxyData.proxyDisplayUrl, proxyUrl);
+      assert.equal(proxiedUrls.length, 2);
+
+      // Verify NO_PROXY bypasses proxy for 127.0.0.1 target
+      const testBypass = await httpApp.request('/api/network/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          proxyMode: 'custom',
+          proxyUrl,
+          proxyBypass: 'localhost,127.0.0.1',
+          targetUrl: `http://127.0.0.1:${directPort}/health`,
+        }),
+      });
+      assert.equal(testBypass.status, 200);
+      const testBypassData = (await testBypass.json()) as { ok: boolean; viaProxy: boolean };
+      assert.equal(testBypassData.ok, true);
+      assert.equal(testBypassData.viaProxy, false);
+      assert.equal(proxiedUrls.length, 2, 'Bypassed 127.0.0.1 request must not hit the proxy server');
+
+      // Switch back to direct mode and confirm status endpoint reflects it
+      const directRes = await httpApp.request('/api/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ proxyMode: 'direct' }),
+      });
+      assert.equal(directRes.status, 200);
+      const statusRes = await httpApp.request('/api/network/proxy');
+      const statusData = (await statusRes.json()) as {
+        networkStatus: { mode: string; active: boolean; source: string };
+      };
+      assert.equal(statusData.networkStatus.mode, 'direct');
+      assert.equal(statusData.networkStatus.active, false);
+      assert.equal(statusData.networkStatus.source, 'direct');
+    } finally {
+      app.updateProviderConfig({ proxyMode: 'direct' });
+      proxyServer.close();
+      directServer.close();
+    }
   });
 });
