@@ -456,3 +456,28 @@ body,
 .md-prose tbody tr:last-child td {
   border-bottom: none;
 }
+
+/* ---- KaTeX Math & Mermaid Diagram Polish ---- */
+.md-prose .katex {
+  font-size: 1.03em;
+  color: var(--ink-primary);
+}
+
+.md-prose .katex-display {
+  margin: 0.8rem 0;
+  padding: 0.45rem 0.25rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+.md-prose .katex-display > .katex {
+  text-align: center;
+  white-space: nowrap;
+}
+
+.mermaid-svg-wrap svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+}

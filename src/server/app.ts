@@ -49,6 +49,8 @@ const MIME_BY_EXT: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.ttf': 'font/ttf',
 };
 
 function sanitizeConfigForClient(cfg: ReturnType<ShokenApp['getProviderConfig']>) {
@@ -183,7 +185,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     const mcpStatuses = app.mcp.listStatuses();
     return c.json({
       status: 'ok',
-      version: '0.4.2',
+      version: '0.4.3',
       provider: cfg.provider,
       model: cfg.model,
       stats: {
@@ -443,44 +445,170 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     c.header('Cache-Control', 'no-cache, no-transform');
     c.header('X-Accel-Buffering', 'no');
     return streamSSE(c, async (stream) => {
-      const existing = app.db.getRun(runId);
-      if (existing) {
-        await stream.writeSSE({
-          event: 'snapshot',
-          data: JSON.stringify({
-            run: existing,
-            steps: app.db.listSteps(runId),
-            approvals: app.db.listApprovals(runId),
-            liveStream: app.runtime.getLiveStream(runId),
-          }),
-        });
-      }
+      type HarnessEv = import('../core/types.js').HarnessStreamEvent;
+      const preSnapshotBuffer: HarnessEv[] = [];
+      const outQueue: HarnessEv[] = [];
+      let snapshotReady = false;
+      let draining = false;
+      let closed = false;
+      let finishStream: () => void = () => {};
+      let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+      let unsub: () => void = () => {};
 
-      if (existing && (existing.status === 'completed' || existing.status === 'failed' || existing.status === 'cancelled')) {
-        return;
-      }
+      const cleanup = () => {
+        if (closed) return;
+        closed = true;
+        if (heartbeatTimer !== null) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
+        unsub();
+        finishStream();
+      };
 
-      await new Promise<void>((resolve) => {
-        const unsub = app.runtime.subscribe(runId, async (ev) => {
-          try {
+      const enqueueEvent = (ev: HarnessEv) => {
+        if (closed) return;
+        // Coalesce bursty back-to-back delta events waiting in queue to keep SSE smooth & O(1)
+        if (outQueue.length > 0 && (ev.type === 'thought.delta' || ev.type === 'token.delta')) {
+          const prev = outQueue[outQueue.length - 1]!;
+          const prevP = (prev.payload ?? {}) as { turn?: number; delta?: string };
+          const curP = (ev.payload ?? {}) as { turn?: number; delta?: string };
+          if (
+            prev.type === ev.type &&
+            prevP.turn === curP.turn &&
+            typeof prevP.delta === 'string' &&
+            typeof curP.delta === 'string'
+          ) {
+            outQueue[outQueue.length - 1] = {
+              ...ev,
+              payload: {
+                ...curP,
+                delta: prevP.delta + curP.delta,
+              },
+            };
+            return;
+          }
+        } else if (outQueue.length > 0 && ev.type === 'tool.delta') {
+          const prev = outQueue[outQueue.length - 1]!;
+          if (prev.type === 'tool.delta') {
+            outQueue[outQueue.length - 1] = ev;
+            return;
+          }
+        }
+        outQueue.push(ev);
+      };
+
+      const drainQueue = async () => {
+        if (draining || closed) return;
+        draining = true;
+        try {
+          while (!closed && outQueue.length > 0) {
+            const ev = outQueue.shift()!;
             await stream.writeSSE({
               event: ev.type,
               data: JSON.stringify(ev),
             });
             if (ev.type === 'run.completed' || ev.type === 'run.failed' || ev.type === 'run.cancelled') {
-              unsub();
-              resolve();
+              cleanup();
+              return;
             }
-          } catch {
-            unsub();
-            resolve();
           }
-        });
+        } catch {
+          cleanup();
+        } finally {
+          draining = false;
+          if (!closed && outQueue.length > 0) {
+            void drainQueue();
+          }
+        }
+      };
 
-        stream.onAbort(() => {
-          unsub();
+      // 1. Subscribe BEFORE reading snapshot so zero deltas or terminal events are missed
+      unsub = app.runtime.subscribe(runId, (ev) => {
+        if (closed) return;
+        if (!snapshotReady) {
+          preSnapshotBuffer.push(ev);
+          return;
+        }
+        enqueueEvent(ev);
+        void drainQueue();
+      });
+
+      stream.onAbort(() => {
+        cleanup();
+      });
+
+      // 2. Capture & emit consistent point-in-time snapshot
+      const existing = app.db.getRun(runId);
+      const liveSnapshot = app.runtime.getLiveStream(runId);
+      const snapshotTurn = liveSnapshot?.turn ?? -1;
+      const snapshotSeq = liveSnapshot?.seq ?? 0;
+
+      if (existing) {
+        try {
+          await stream.writeSSE({
+            event: 'snapshot',
+            data: JSON.stringify({
+              run: existing,
+              steps: app.db.listSteps(runId),
+              approvals: app.db.listApprovals(runId),
+              liveStream: liveSnapshot,
+            }),
+          });
+        } catch {
+          cleanup();
+          return;
+        }
+      }
+
+      if (
+        closed ||
+        (existing &&
+          (existing.status === 'completed' || existing.status === 'failed' || existing.status === 'cancelled'))
+      ) {
+        cleanup();
+        return;
+      }
+
+      // 3. Flush events buffered during snapshot write (skipping deltas already baked into snapshot)
+      snapshotReady = true;
+      for (const ev of preSnapshotBuffer) {
+        if (ev.type === 'thought.delta' || ev.type === 'token.delta' || ev.type === 'tool.delta') {
+          const p = (ev.payload ?? {}) as { turn?: number; seq?: number };
+          if (p.turn === snapshotTurn && typeof p.seq === 'number' && p.seq <= snapshotSeq) {
+            continue;
+          }
+        }
+        enqueueEvent(ev);
+      }
+      preSnapshotBuffer.length = 0;
+
+      // 4. Periodic keepalive comment prevents proxies/browsers from stalling during long model pauses
+      heartbeatTimer = setInterval(() => {
+        if (closed || draining || outQueue.length > 0) return;
+        draining = true;
+        void stream
+          .write(': keepalive\n\n')
+          .catch(() => {
+            cleanup();
+          })
+          .finally(() => {
+            draining = false;
+            if (!closed && outQueue.length > 0) {
+              void drainQueue();
+            }
+          });
+      }, 15_000);
+
+      await new Promise<void>((resolve) => {
+        finishStream = resolve;
+        if (closed) {
           resolve();
-        });
+          return;
+        }
+        if (outQueue.length > 0) {
+          void drainQueue();
+        }
       });
     });
   });

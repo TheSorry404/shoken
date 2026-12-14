@@ -60,6 +60,7 @@ export interface LlmTurnContext {
   signal?: AbortSignal;
   onTokenDelta?: (delta: string, accumulated: string) => void;
   onThoughtDelta?: (delta: string, accumulated: string) => void;
+  onToolCallDelta?: (progress: { index: number; id: string; name: string; argBytes: number }) => void;
   onWireExchange?: (exchange: WireExchangeCapture) => void;
 }
 
@@ -410,6 +411,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
       let content = '';
       let thought = '';
       const toolAcc = new Map<number, { id: string; name: string; arguments: string }>();
+      const toolDeltaEmitState = new Map<number, { lastAt: number; lastBytes: number; lastName: string }>();
       let usagePrompt: number | undefined;
       let usageCompletion: number | undefined;
       let usageCached = 0;
@@ -476,6 +478,21 @@ export class OpenAICompatibleProvider implements LlmProvider {
             if (tc.function?.name) prev.name += tc.function.name;
             if (tc.function?.arguments) prev.arguments += tc.function.arguments;
             toolAcc.set(idx, prev);
+
+            if (ctx.onToolCallDelta && prev.name) {
+              const now = performance.now();
+              const argBytes = Buffer.byteLength(prev.arguments, 'utf8');
+              const st = toolDeltaEmitState.get(idx);
+              if (
+                !st ||
+                st.lastName !== prev.name ||
+                now - st.lastAt >= 120 ||
+                argBytes - st.lastBytes >= 512
+              ) {
+                toolDeltaEmitState.set(idx, { lastAt: now, lastBytes: argBytes, lastName: prev.name });
+                ctx.onToolCallDelta({ index: idx, id: prev.id, name: prev.name, argBytes });
+              }
+            }
           }
         }
       };
@@ -730,6 +747,7 @@ export class AnthropicProvider implements LlmProvider {
       let content = '';
       let thought = '';
       const blocks = new Map<number, { type: string; id?: string; name?: string; json: string }>();
+      const toolDeltaEmitState = new Map<number, { lastAt: number; lastBytes: number }>();
       let inputTokens = 0;
       let outputTokens = 0;
       let cachedInputTokens = 0;
@@ -771,6 +789,15 @@ export class AnthropicProvider implements LlmProvider {
             name: ev.content_block.name,
             json: '',
           });
+          if (ctx.onToolCallDelta && ev.content_block.type === 'tool_use' && ev.content_block.name) {
+            toolDeltaEmitState.set(ev.index, { lastAt: performance.now(), lastBytes: 0 });
+            ctx.onToolCallDelta({
+              index: ev.index,
+              id: ev.content_block.id || `tool_${ev.index}`,
+              name: ev.content_block.name,
+              argBytes: 0,
+            });
+          }
         } else if (ev.type === 'content_block_delta' && typeof ev.index === 'number' && ev.delta) {
           if (ev.delta.type === 'text_delta' && ev.delta.text) {
             content += ev.delta.text;
@@ -780,7 +807,23 @@ export class AnthropicProvider implements LlmProvider {
             ctx.onThoughtDelta?.(ev.delta.thinking, thought);
           } else if (ev.delta.type === 'input_json_delta' && ev.delta.partial_json) {
             const b = blocks.get(ev.index);
-            if (b) b.json += ev.delta.partial_json;
+            if (b) {
+              b.json += ev.delta.partial_json;
+              if (ctx.onToolCallDelta && b.type === 'tool_use' && b.name) {
+                const now = performance.now();
+                const argBytes = Buffer.byteLength(b.json, 'utf8');
+                const st = toolDeltaEmitState.get(ev.index);
+                if (!st || now - st.lastAt >= 120 || argBytes - st.lastBytes >= 512) {
+                  toolDeltaEmitState.set(ev.index, { lastAt: now, lastBytes: argBytes });
+                  ctx.onToolCallDelta({
+                    index: ev.index,
+                    id: b.id || `tool_${ev.index}`,
+                    name: b.name,
+                    argBytes,
+                  });
+                }
+              }
+            }
           }
         } else if (ev.type === 'message_delta' && ev.usage) {
           outputTokens = ev.usage.output_tokens ?? outputTokens;

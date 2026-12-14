@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { api } from './lib/api';
 import { installClientDiagnosticListeners } from './lib/client-context';
+import { deleteCachedSession, getCachedSession } from './lib/session-cache';
 import {
   getDaemonPort,
   getPairingToken,
@@ -41,6 +42,7 @@ import {
 } from './lib/i18n';
 import type { HealthResponse, SavedProviderProfile, SessionRecord, SettingsPayload, UiLanguage } from './lib/types';
 import { OnboardingWizard } from './components/OnboardingWizard';
+import { GITHUB_REPO_SLUG, GITHUB_REPO_URL, GitHubIcon } from './components/GitHubLink';
 import { WorkbenchPage } from './pages/WorkbenchPage';
 import { McpPolicyPage } from './pages/McpPolicyPage';
 import { SettingsPage, type SettingsNavShortcut } from './pages/SettingsPage';
@@ -48,6 +50,26 @@ import { SettingsPage, type SettingsNavShortcut } from './pages/SettingsPage';
 type TabId = 'workbench' | 'mcp' | 'settings';
 
 const LOCAL_ARCHIVE_KEY = 'shoken-archived-sessions-local';
+const LOCAL_SESSIONS_LIST_KEY = 'shoken-sessions-list-cache-v1';
+
+function readCachedSessionsList(): SessionRecord[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_SESSIONS_LIST_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SessionRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCachedSessionsList(list: SessionRecord[]): void {
+  try {
+    localStorage.setItem(LOCAL_SESSIONS_LIST_KEY, JSON.stringify(list.slice(0, 120)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 function readLocalArchivedIds(): Set<string> {
   try {
@@ -113,7 +135,7 @@ export const App: React.FC = () => {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 960 : true
   );
-  const [sessions, setSessions] = useState<SessionRecord[]>([]);
+  const [sessions, setSessions] = useState<SessionRecord[]>(() => readCachedSessionsList());
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState<boolean>(false);
   const [localArchivedIds, setLocalArchivedIds] = useState<Set<string>>(() => readLocalArchivedIds());
@@ -191,6 +213,7 @@ export const App: React.FC = () => {
         }
       }
       setSessions(list);
+      writeCachedSessionsList(list);
     } catch {
       // ignore
     }
@@ -399,6 +422,7 @@ export const App: React.FC = () => {
   const handleDeleteSession = async (id: string) => {
     setSessionMenu(null);
     await api.deleteSession(id);
+    void deleteCachedSession(id);
     setLocalArchivedIds((prev) => {
       if (!prev.has(id)) return prev;
       const next = new Set(prev);
@@ -444,6 +468,7 @@ export const App: React.FC = () => {
       <div
         key={s.id}
         onClick={() => handleSelectSession(s.id)}
+        onMouseEnter={() => void getCachedSession(s.id)}
         className={`group flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl cursor-pointer transition min-w-0 ${
           active
             ? 'bg-[var(--bg-recessed)] text-[var(--ink-primary)] font-medium'
@@ -542,21 +567,33 @@ export const App: React.FC = () => {
                 </span>
                 <span className="text-[18px] font-semibold tracking-tight">Shoken</span>
               </div>
-              <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-secondary)]">
-                <Globe className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
-                <select
-                  value={uiLanguage}
-                  onChange={(e) => setUiLanguage(e.target.value as UiLanguage)}
-                  aria-label={bi('界面语言', 'Interface Language')}
-                  className="bg-transparent text-[12px] text-[var(--ink-primary)] focus:outline-none cursor-pointer"
+              <div className="flex items-center gap-2">
+                <a
+                  href={GITHUB_REPO_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:border-[var(--border-strong)] transition btn-press"
+                  title={bi('访问 GitHub 开源仓库', 'View GitHub repository')}
                 >
-                  {SUPPORTED_LANGUAGES.map((l) => (
-                    <option key={l.code} value={l.code}>
-                      {l.nativeName}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <GitHubIcon className="w-3.5 h-3.5" />
+                  <span>GitHub</span>
+                </a>
+                <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[12px] text-[var(--ink-secondary)]">
+                  <Globe className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                  <select
+                    value={uiLanguage}
+                    onChange={(e) => setUiLanguage(e.target.value as UiLanguage)}
+                    aria-label={bi('界面语言', 'Interface Language')}
+                    className="bg-transparent text-[12px] text-[var(--ink-primary)] focus:outline-none cursor-pointer"
+                  >
+                    {SUPPORTED_LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code}>
+                        {l.nativeName}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
             </div>
 
             <div className="space-y-1.5">
@@ -637,6 +674,20 @@ export const App: React.FC = () => {
                 <RefreshCw className={`w-4 h-4 ${daemonState === 'checking' ? 'animate-spin' : ''}`} />
                 {bi('检测并连接本地引擎', 'Connect Local Engine')}
               </button>
+            </div>
+
+            <div className="pt-1 flex items-center justify-center gap-2 text-[12px] text-[var(--ink-muted)]">
+              <a
+                href={GITHUB_REPO_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 hover:text-[var(--ink-primary)] transition"
+              >
+                <GitHubIcon className="w-3.5 h-3.5" />
+                <span className="font-mono-tech">{GITHUB_REPO_SLUG}</span>
+              </a>
+              <span>·</span>
+              <span>MIT</span>
             </div>
           </div>
         </div>
@@ -793,18 +844,30 @@ export const App: React.FC = () => {
                 <span className="font-mono-tech text-[11px] text-[var(--ink-muted)] truncate pr-2">
                   {health?.model || 'Shoken'}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setTheme((t) => (t === 'paper' ? 'obsidian' : 'paper'))}
-                  className="p-1.5 rounded-lg text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] btn-press cursor-pointer shrink-0"
-                  title={
-                    theme === 'paper'
-                      ? bi('深色外观', 'Dark Mode')
-                      : bi('浅色外观', 'Light Mode')
-                  }
-                >
-                  {theme === 'paper' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
-                </button>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <a
+                    href={GITHUB_REPO_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="p-1.5 rounded-lg text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] btn-press cursor-pointer"
+                    title={`GitHub · ${GITHUB_REPO_SLUG}`}
+                    aria-label="GitHub"
+                  >
+                    <GitHubIcon className="w-3.5 h-3.5" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setTheme((t) => (t === 'paper' ? 'obsidian' : 'paper'))}
+                    className="p-1.5 rounded-lg text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] btn-press cursor-pointer"
+                    title={
+                      theme === 'paper'
+                        ? bi('深色外观', 'Dark Mode')
+                        : bi('浅色外观', 'Light Mode')
+                    }
+                  >
+                    {theme === 'paper' ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
+                  </button>
+                </div>
               </div>
             </div>
           </div>

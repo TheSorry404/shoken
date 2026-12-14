@@ -20,6 +20,7 @@ import { INSTRUCT_TEMPLATES, ROLE_PRESETS, USE_CASE_OPTIONS } from '../lib/onboa
 import { PROVIDER_PRESETS } from '../lib/providers';
 import { ProviderLogo } from './ProviderLogo';
 import { ToggleSwitch } from './ToggleSwitch';
+import { GITHUB_REPO_SLUG, GITHUB_REPO_URL, GitHubIcon } from './GitHubLink';
 import type {
   InstructionFile,
   ProviderTestResult,
@@ -312,13 +313,25 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
           ))}
         </nav>
 
-        <button
-          type="button"
-          onClick={handleSkipNow}
-          className="text-[13px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition cursor-pointer"
-        >
-          {bi('跳过', 'Skip')}
-        </button>
+        <div className="flex items-center gap-3">
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[12px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] transition"
+            title={bi('访问 GitHub 开源仓库', 'View GitHub repository')}
+          >
+            <GitHubIcon className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">GitHub</span>
+          </a>
+          <button
+            type="button"
+            onClick={handleSkipNow}
+            className="text-[13px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition cursor-pointer"
+          >
+            {bi('跳过', 'Skip')}
+          </button>
+        </div>
       </header>
 
       {/* 全屏宽松主体：光学中心偏上布局（Optical Center） */}
@@ -803,6 +816,18 @@ export const OnboardingWizard: React.FC<OnboardingWizardProps> = ({
                 {saving ? bi('保存中...', 'Saving...') : bi('开始使用', 'Get Started')}
               </button>
             )}
+          </div>
+
+          <div className="pt-6 flex items-center justify-center">
+            <a
+              href={GITHUB_REPO_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] transition"
+            >
+              <GitHubIcon className="w-3.5 h-3.5" />
+              <span className="font-mono-tech">{GITHUB_REPO_SLUG}</span>
+            </a>
           </div>
         </div>
       </main>

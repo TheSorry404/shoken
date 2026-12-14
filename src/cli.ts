@@ -14,7 +14,7 @@ const program = new Command();
 program
   .name('shoken')
   .description('Shoken (所見) — Findings-First Deterministic Agent Harness CLI & Web Studio')
-  .version('0.4.2');
+  .version('0.4.3');
 
 function openBrowser(url: string): void {
   const platform = process.platform;
@@ -64,10 +64,11 @@ program
         const memCount = app.memory.listMemories().length;
 
         console.log('');
-        console.log('  SHOKEN (所見) // Findings-First Agent Harness Studio v0.4.2');
+        console.log('  SHOKEN (所見) // Findings-First Agent Harness Studio v0.4.3');
         console.log('  ────────────────────────────────────────────────────────────');
         console.log(`  Local Studio : ${localUrl}`);
         console.log(`  Cloud Shell  : ${cloudUrl}`);
+        console.log('  GitHub       : https://github.com/TheSorry404/shoken');
         console.log(`  Provider     : ${app.getProviderConfig().provider} (${app.getProviderConfig().model})`);
         console.log(`  MCP Servers  : ${statuses.filter((s) => s.connected).length}/${statuses.length} connected (${toolCount} tools)`);
         console.log(`  Hybrid RAG   : ${docCount} indexed document(s) (SQLite FTS5 BM25 + Vector RRF)`);

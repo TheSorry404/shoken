@@ -1,6 +1,6 @@
 {
   "name": "shoken",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Shoken (所見) — Findings-First Deterministic Agent Harness with Hybrid RAG, Verifier-Gated Memory, Native MCP, Layered Safety Judge, and Time-Travel Trajectory Forking",
   "license": "MIT",
   "homepage": "https://shoken.app",

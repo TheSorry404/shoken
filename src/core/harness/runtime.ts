@@ -335,10 +335,33 @@ export class HarnessRuntime {
   private readonly pendingApprovals = new Map<string, (res: ApprovalResolution) => void>();
   private readonly activeRunPromises = new Map<string, Promise<RunRecord>>();
   private readonly activeAbortControllers = new Map<string, AbortController>();
-  private readonly liveStreams = new Map<string, { content: string; thought: string; turn: number }>();
+  private readonly liveStreams = new Map<
+    string,
+    {
+      content: string;
+      thought: string;
+      turn: number;
+      seq: number;
+      toolCalls?: Array<{ index: number; id: string; name: string; argBytes: number }>;
+    }
+  >();
 
-  getLiveStream(runId: string): { content: string; thought: string; turn: number } | null {
-    return this.liveStreams.get(runId) ?? null;
+  getLiveStream(runId: string): {
+    content: string;
+    thought: string;
+    turn: number;
+    seq: number;
+    toolCalls?: Array<{ index: number; id: string; name: string; argBytes: number }>;
+  } | null {
+    const cur = this.liveStreams.get(runId);
+    if (!cur) return null;
+    return {
+      content: cur.content,
+      thought: cur.thought,
+      turn: cur.turn,
+      seq: cur.seq,
+      toolCalls: cur.toolCalls ? cur.toolCalls.map((tc) => ({ ...tc })) : undefined,
+    };
   }
 
   constructor(
@@ -1656,7 +1679,7 @@ export class HarnessRuntime {
             snippet: r.content,
           }));
 
-        this.liveStreams.set(run.id, { content: '', thought: '', turn });
+        this.liveStreams.set(run.id, { content: '', thought: '', turn, seq: 0, toolCalls: [] });
         const response = await llm.generateTurn({
           prompt: run.prompt,
           messages,
@@ -1672,18 +1695,35 @@ export class HarnessRuntime {
           stepNumber: turn,
           signal: abortSignal,
           onTokenDelta: (delta, accumulated) => {
-            const cur = this.liveStreams.get(run.id) ?? { content: '', thought: '', turn };
+            const cur = this.liveStreams.get(run.id) ?? { content: '', thought: '', turn, seq: 0, toolCalls: [] };
             cur.content = accumulated;
             cur.turn = turn;
+            cur.seq += 1;
             this.liveStreams.set(run.id, cur);
-            this.emit(run.id, 'token.delta', { turn, delta, accumulated });
+            this.emit(run.id, 'token.delta', { turn, delta, seq: cur.seq, totalLength: accumulated.length });
           },
           onThoughtDelta: (delta, accumulated) => {
-            const cur = this.liveStreams.get(run.id) ?? { content: '', thought: '', turn };
+            const cur = this.liveStreams.get(run.id) ?? { content: '', thought: '', turn, seq: 0, toolCalls: [] };
             cur.thought = accumulated;
             cur.turn = turn;
+            cur.seq += 1;
             this.liveStreams.set(run.id, cur);
-            this.emit(run.id, 'thought.delta', { turn, delta, accumulated });
+            this.emit(run.id, 'thought.delta', { turn, delta, seq: cur.seq, totalLength: accumulated.length });
+          },
+          onToolCallDelta: (progress) => {
+            const cur = this.liveStreams.get(run.id) ?? { content: '', thought: '', turn, seq: 0, toolCalls: [] };
+            cur.turn = turn;
+            cur.seq += 1;
+            const list = cur.toolCalls ? [...cur.toolCalls] : [];
+            const idx = list.findIndex((t) => t.index === progress.index);
+            if (idx >= 0) {
+              list[idx] = { ...progress };
+            } else {
+              list.push({ ...progress });
+            }
+            cur.toolCalls = list;
+            this.liveStreams.set(run.id, cur);
+            this.emit(run.id, 'tool.delta', { turn, seq: cur.seq, toolCalls: list.map((t) => ({ ...t })) });
           },
           onWireExchange: (ex) => {
             this.db.addWireExchange({

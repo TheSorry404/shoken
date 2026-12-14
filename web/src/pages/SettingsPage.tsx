@@ -31,6 +31,7 @@ import { ROLE_PRESETS, USE_CASE_OPTIONS } from '../lib/onboarding';
 import { PROVIDER_PRESETS } from '../lib/providers';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { ToggleSwitch } from '../components/ToggleSwitch';
+import { GITHUB_REPO_SLUG, GITHUB_REPO_URL, GitHubIcon } from '../components/GitHubLink';
 import { RagLabPage } from './RagLabPage';
 import { MemoryCortexPage } from './MemoryCortexPage';
 import { EvalDiffPage } from './EvalDiffPage';
@@ -637,6 +638,21 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             );
           })}
         </nav>
+
+        <div className="p-2.5 hairline-t">
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noreferrer"
+            className="w-full px-3 py-2 rounded-xl text-[12px] text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--bg-hover)] flex items-center justify-between gap-2 transition"
+            title={bi('访问 GitHub 开源仓库', 'View GitHub repository')}
+          >
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <GitHubIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="font-mono-tech truncate">{GITHUB_REPO_SLUG}</span>
+            </span>
+          </a>
+        </div>
       </aside>
 
       {/* 右侧主画布 */}

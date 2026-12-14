@@ -709,12 +709,28 @@ export interface EvalRunRecord {
   createdAt: string;
 }
 
+export interface LiveToolCallProgress {
+  index: number;
+  id: string;
+  name: string;
+  argBytes: number;
+}
+
+export interface LiveStreamState {
+  content: string;
+  thought: string;
+  turn: number;
+  seq: number;
+  toolCalls?: LiveToolCallProgress[];
+}
+
 export interface HarnessStreamEvent {
   type:
     | 'run.started'
     | 'step.added'
     | 'token.delta'
     | 'thought.delta'
+    | 'tool.delta'
     | 'rag.retrieved'
     | 'memory.gated'
     | 'skill.activated'

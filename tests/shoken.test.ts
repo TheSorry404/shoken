@@ -12,7 +12,7 @@ import {
   extractOllamaShowContextWindow,
   lookupCatalogModelMetadata,
 } from '../src/core/llm/model-metadata.js';
-import { createStreamTimeoutGuard } from '../src/core/llm/provider.js';
+import { createStreamTimeoutGuard, OpenAICompatibleProvider } from '../src/core/llm/provider.js';
 import { scanUntrustedText } from '../src/core/policy/engine.js';
 import { resolveGitSkillRawUrls } from '../src/core/skills/manager.js';
 import { createHttpApp } from '../src/server/app.js';
@@ -1544,5 +1544,108 @@ describe('Shoken Agent Harness End-to-End', () => {
     } finally {
       cancelGuard.dispose();
     }
+  });
+
+  it('streams reasoning, content, and tool.delta progress without O(N^2) SSE bloat or dropped chunks', async () => {
+    // 1. Mock OpenAI-compatible SSE server emitting R -> C -> T burst (200 reasoning chunks + content + large tool_call args)
+    const mockServer = http.createServer((req, res) => {
+      if (req.url !== '/v1/chat/completions') {
+        res.writeHead(404).end();
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+      });
+      // Burst 200 reasoning chunks
+      for (let i = 0; i < 200; i++) {
+        const chunk = {
+          choices: [{ delta: { reasoning_content: `step-${i}: reasoning segment.\n` } }],
+        };
+        res.write(`data: ${JSON.stringify(chunk)}\n\n`);
+      }
+      // Brief status content
+      res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: '准备写入文件。' } }] })}\n\n`);
+      // Stream tool_calls in multiple argument chunks (~2.5 KB)
+      const fullArgs = JSON.stringify({ path: 'draft.md', content: 'A'.repeat(2400) });
+      res.write(
+        `data: ${JSON.stringify({
+          choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_stream_1', function: { name: 'write_draft', arguments: '' } }] } }],
+        })}\n\n`
+      );
+      for (let off = 0; off < fullArgs.length; off += 300) {
+        const piece = fullArgs.slice(off, off + 300);
+        res.write(
+          `data: ${JSON.stringify({
+            choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: piece } }] } }],
+          })}\n\n`
+        );
+      }
+      res.write('data: [DONE]\n\n');
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => mockServer.listen(0, '127.0.0.1', () => resolve()));
+    const addr = mockServer.address();
+    assert.ok(addr && typeof addr === 'object');
+    try {
+      const provider = new OpenAICompatibleProvider(`http://127.0.0.1:${addr.port}/v1`, 'test-key', 'test-reasoning', 1);
+      const thoughtDeltas: string[] = [];
+      const tokenDeltas: string[] = [];
+      const toolDeltas: Array<{ name: string; argBytes: number }> = [];
+
+      const turnRes = await provider.generateTurn({
+        prompt: 'test',
+        stepNumber: 0,
+        messages: [{ role: 'user', content: 'test' }],
+        tools: [],
+        ragCitations: [],
+        quarantinedCount: 0,
+        admittedMemories: [],
+        rejectedMemories: [],
+        onThoughtDelta: (d) => thoughtDeltas.push(d),
+        onTokenDelta: (d) => tokenDeltas.push(d),
+        onToolCallDelta: (p) => toolDeltas.push({ name: p.name, argBytes: p.argBytes }),
+      });
+
+      assert.equal(thoughtDeltas.length, 200);
+      assert.equal(thoughtDeltas.join(''), turnRes.thought);
+      assert.equal(tokenDeltas.join(''), '准备写入文件。');
+      assert.ok(toolDeltas.length >= 2, `Expected incremental onToolCallDelta updates, got ${toolDeltas.length}`);
+      assert.equal(toolDeltas[0]?.name, 'write_draft');
+      assert.ok((toolDeltas[toolDeltas.length - 1]?.argBytes ?? 0) >= 2000);
+      assert.equal(turnRes.toolCalls[0]?.name, 'write_draft');
+    } finally {
+      mockServer.close();
+    }
+
+    // 2. Verify /api/runs/:id/stream emits O(1) delta-only events (no quadratic accumulated field) and lossless text
+    const httpApp = createHttpApp(app);
+    const run = app.runtime.startRun({
+      prompt: 'Summarize the checkout-api SLO targets and escalation channels.',
+      options: { enableRag: true, enableMemory: false, strictPolicy: true, maxSteps: 6 },
+    });
+    const sseRes = await httpApp.request(`/api/runs/${encodeURIComponent(run.id)}/stream`);
+    assert.equal(sseRes.status, 200);
+    const sseText = await sseRes.text();
+    const frames = sseText.split('\n\n').filter((f) => f.trim().length > 0 && !f.startsWith(':'));
+    const tokenFrames: Array<{ delta?: string; accumulated?: string; seq?: number }> = [];
+    for (const frame of frames) {
+      const evLine = frame.split('\n').find((l) => l.startsWith('event:'));
+      const dataLine = frame.split('\n').find((l) => l.startsWith('data:'));
+      if (evLine?.trim() === 'event: token.delta' && dataLine) {
+        const parsed = JSON.parse(dataLine.slice(5).trim()) as {
+          payload?: { delta?: string; accumulated?: string; seq?: number };
+        };
+        if (parsed.payload) tokenFrames.push(parsed.payload);
+      }
+    }
+    assert.ok(tokenFrames.length >= 1, 'Expected at least 1 token.delta SSE frame');
+    assert.ok(
+      tokenFrames.every((p) => p.accumulated === undefined && typeof p.delta === 'string' && typeof p.seq === 'number'),
+      'SSE token.delta payloads must be O(1) delta-only with monotonic seq (no quadratic accumulated field)'
+    );
+    const completed = await app.runtime.awaitRun(run.id);
+    assert.equal(completed.status, 'completed');
   });
 });

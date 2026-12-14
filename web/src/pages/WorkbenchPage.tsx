@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -43,7 +43,14 @@ import { captureClientContext } from '../lib/client-context';
 import { buildEventStreamUrl } from '../lib/connection';
 import { useI18n } from '../lib/i18n';
 import { pickTimeGreeting } from '../lib/greetings';
-import { buildRunTimeline, extractRunContextDiagnostics } from '../lib/timeline';
+import { buildRunTimeline, extractRunContextDiagnostics, type TimelineBlock } from '../lib/timeline';
+import {
+  computeSessionFingerprint,
+  getCachedSession,
+  getCachedSessionSync,
+  putCachedSession,
+  type CachedSessionSnapshot,
+} from '../lib/session-cache';
 import type {
   ApprovalRecord,
   ExecutionMode,
@@ -62,6 +69,7 @@ import type {
   TrajectoryStep,
 } from '../lib/types';
 import type { SettingsNavShortcut } from './SettingsPage';
+import { LiveThoughtCard } from '../components/LiveThoughtCard';
 import { MarkdownView } from '../components/MarkdownView';
 import { ProviderLogo } from '../components/ProviderLogo';
 import { ToggleSwitch } from '../components/ToggleSwitch';
@@ -198,9 +206,18 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   const [draggingOverComposer, setDraggingOverComposer] = useState(false);
   const [copiedRunId, setCopiedRunId] = useState<string | null>(null);
 
-  // Real-time token & reasoning streaming state
+  // Real-time token, reasoning & tool-call streaming state
   const [liveStreamByRun, setLiveStreamByRun] = useState<
-    Record<string, { content: string; thought: string; turn: number }>
+    Record<
+      string,
+      {
+        content: string;
+        thought: string;
+        turn: number;
+        seq?: number;
+        toolCalls?: Array<{ index: number; id: string; name: string; argBytes: number }>;
+      }
+    >
   >({});
   const [ephemeralRepliesByRun, setEphemeralRepliesByRun] = useState<
     Record<string, Array<{ id: string; content: string; beforeStepIndex: number }>>
@@ -247,6 +264,10 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
   const eventSourceRef = useRef<EventSource | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef<boolean>(true);
+  const lastMainScrollTopRef = useRef<number>(0);
+  const loadSeqRef = useRef<number>(0);
+  const renderedFingerprintRef = useRef<Record<string, string>>({});
+  const wireLoadedKeyRef = useRef<string | null>(null);
   const threadEndRef = useRef<HTMLDivElement | null>(null);
   const attachInputRef = useRef<HTMLInputElement | null>(null);
   const composerRef = useRef<HTMLDivElement | null>(null);
@@ -326,7 +347,33 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     }
   };
 
-  const loadThread = async (sessionId: string | null) => {
+  const applySessionSnapshot = (snap: CachedSessionSnapshot) => {
+    setSessionTitle(snap.sessionTitle);
+    setThreadItems(snap.items);
+    setSessionLedger(snap.ledger);
+    setSessionFindings(snap.findings);
+    setSessionSubagents(snap.subagents);
+    if (snap.items.length > 0) {
+      const last = snap.items[snap.items.length - 1]!;
+      setActiveRunId((prev) =>
+        prev && snap.items.some((i) => i.run.id === prev) ? prev : last.run.id
+      );
+      for (const item of snap.items) {
+        for (const apr of item.approvals) {
+          if (apr.status === 'pending') {
+            setApprovalJsonDraft((prev) =>
+              prev[apr.id] ? prev : { ...prev, [apr.id]: JSON.stringify(apr.args, null, 2) }
+            );
+          }
+        }
+      }
+    } else {
+      setActiveRunId(null);
+    }
+  };
+
+  const loadThread = async (sessionId: string | null, opts?: { revalidateOnly?: boolean }) => {
+    const reqSeq = ++loadSeqRef.current;
     if (!sessionId) {
       setSessionTitle('');
       setThreadItems([]);
@@ -334,47 +381,80 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
       setSessionFindings([]);
       setSessionSubagents([]);
       setWireByRun({});
+      wireLoadedKeyRef.current = null;
       setActiveRunId(null);
       return;
     }
+
+    let paintedFromCache = false;
+    if (!opts?.revalidateOnly) {
+      // Clear stale wire cache from previous session (wire payloads are now lazy-loaded on demand)
+      setWireByRun({});
+      wireLoadedKeyRef.current = null;
+
+      // L1: 0ms synchronous in-memory hit for instant switching between sessions
+      const memSnap = getCachedSessionSync(sessionId);
+      if (memSnap) {
+        applySessionSnapshot(memSnap);
+        renderedFingerprintRef.current[sessionId] = memSnap.fingerprint;
+        paintedFromCache = true;
+      } else {
+        // L2: Fast IndexedDB hit (~5-15ms even for multi-MB long conversations)
+        const idbSnap = await getCachedSession(sessionId);
+        if (reqSeq !== loadSeqRef.current) return;
+        if (idbSnap) {
+          applySessionSnapshot(idbSnap);
+          renderedFingerprintRef.current[sessionId] = idbSnap.fingerprint;
+          paintedFromCache = true;
+        }
+      }
+    }
+
+    // Background Stale-While-Revalidate fetch (decoupled from heavy 50MB /wire payloads!)
     try {
-      const [res, wireRes, subRes] = await Promise.all([
+      const [res, subRes] = await Promise.all([
         api.getSessionThread(sessionId),
-        api.listSessionWire(sessionId).catch(() => ({ exchanges: [] as LlmWireExchange[] })),
         api.listSubagents(sessionId).catch(() => ({ subagents: [] as SubagentRunRecord[] })),
       ]);
-      setSessionTitle(res.session.title);
-      setThreadItems(res.items);
-      setSessionLedger(res.ledger ?? []);
-      setSessionFindings(res.findings ?? []);
-      setSessionSubagents(subRes.subagents ?? []);
-      const groupedWire: Record<string, LlmWireExchange[]> = {};
-      for (const ex of wireRes.exchanges) {
-        if (!groupedWire[ex.runId]) groupedWire[ex.runId] = [];
-        groupedWire[ex.runId]!.push(ex);
-      }
-      setWireByRun(groupedWire);
-      if (res.items.length > 0) {
-        const last = res.items[res.items.length - 1]!;
-        setActiveRunId((prev) =>
-          prev && res.items.some((i) => i.run.id === prev) ? prev : last.run.id
-        );
-        for (const item of res.items) {
-          for (const apr of item.approvals) {
-            if (apr.status === 'pending') {
-              setApprovalJsonDraft((prev) =>
-                prev[apr.id] ? prev : { ...prev, [apr.id]: JSON.stringify(apr.args, null, 2) }
-              );
-            }
-          }
-        }
-      } else {
-        setActiveRunId(null);
+      if (reqSeq !== loadSeqRef.current) return;
+
+      const ledger = res.ledger ?? [];
+      const findings = res.findings ?? [];
+      const subagents = subRes.subagents ?? [];
+      const fingerprint = computeSessionFingerprint({
+        sessionTitle: res.session.title,
+        sessionUpdatedAt: res.session.updatedAt,
+        items: res.items,
+        ledger,
+        findings,
+        subagents,
+      });
+
+      const freshSnap: CachedSessionSnapshot = {
+        sessionId,
+        sessionTitle: res.session.title,
+        sessionUpdatedAt: res.session.updatedAt,
+        items: res.items,
+        ledger,
+        findings,
+        subagents,
+        fingerprint,
+        cachedAt: Date.now(),
+      };
+      void putCachedSession(freshSnap);
+
+      // Only mutate React state if server data actually changed vs painted cache
+      if (!paintedFromCache || renderedFingerprintRef.current[sessionId] !== fingerprint) {
+        applySessionSnapshot(freshSnap);
+        renderedFingerprintRef.current[sessionId] = fingerprint;
       }
     } catch {
-      setThreadItems([]);
-      setSessionLedger([]);
-      setSessionFindings([]);
+      if (reqSeq !== loadSeqRef.current) return;
+      if (!paintedFromCache && !opts?.revalidateOnly) {
+        setThreadItems([]);
+        setSessionLedger([]);
+        setSessionFindings([]);
+      }
     }
   };
 
@@ -406,9 +486,23 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     const es = new EventSource(buildEventStreamUrl(`/api/runs/${encodeURIComponent(streamingRunId)}/stream`));
     eventSourceRef.current = es;
 
-    const refresh = () => {
-      loadThread(selectedSessionId);
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const refreshNow = () => {
+      if (refreshTimer !== null) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
+      void loadThread(selectedSessionId, { revalidateOnly: true });
       onRefreshHealth();
+    };
+    // Coalesce bursty step/budget/plan SSE events to avoid redundant thread fetches
+    const refresh = () => {
+      if (refreshTimer !== null) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        void loadThread(selectedSessionId, { revalidateOnly: true });
+        onRefreshHealth();
+      }, 160);
     };
 
     const clearLive = () => {
@@ -420,13 +514,32 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
       });
     };
 
+    let snapshotCount = 0;
     es.addEventListener('snapshot', (ev) => {
       try {
         const snap = JSON.parse((ev as MessageEvent).data) as {
-          liveStream?: { content: string; thought: string; turn: number } | null;
+          liveStream?: {
+            content: string;
+            thought: string;
+            turn: number;
+            seq?: number;
+            toolCalls?: Array<{ index: number; id: string; name: string; argBytes: number }>;
+          } | null;
         };
-        if (snap.liveStream && (snap.liveStream.content || snap.liveStream.thought)) {
+        snapshotCount += 1;
+        if (
+          snap.liveStream &&
+          (snap.liveStream.content ||
+            snap.liveStream.thought ||
+            (snap.liveStream.toolCalls && snap.liveStream.toolCalls.length > 0))
+        ) {
           setLiveStreamByRun((prev) => ({ ...prev, [streamingRunId]: snap.liveStream! }));
+        } else if (snapshotCount > 1) {
+          clearLive();
+        }
+        // On SSE auto-reconnect, reconcile any steps/status missed while disconnected
+        if (snapshotCount > 1) {
+          refresh();
         }
       } catch {
         // ignore
@@ -436,18 +549,27 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     es.addEventListener('token.delta', (ev) => {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data) as {
-          payload?: { turn?: number; delta?: string; accumulated?: string };
+          payload?: { turn?: number; delta?: string; accumulated?: string; seq?: number };
         };
         const p = parsed.payload;
         if (!p) return;
         setLiveStreamByRun((prev) => {
-          const cur = prev[streamingRunId] ?? { content: '', thought: '', turn: p.turn ?? 0 };
+          const prevCur = prev[streamingRunId];
+          const nextTurn = p.turn ?? prevCur?.turn ?? 0;
+          const sameTurn = prevCur !== undefined && prevCur.turn === nextTurn;
+          const cur = sameTurn
+            ? prevCur
+            : { content: '', thought: '', turn: nextTurn, seq: undefined, toolCalls: [] };
+          if (sameTurn && typeof p.seq === 'number' && typeof cur.seq === 'number' && p.seq <= cur.seq) {
+            return prev;
+          }
           return {
             ...prev,
             [streamingRunId]: {
+              ...cur,
               content: typeof p.accumulated === 'string' ? p.accumulated : cur.content + (p.delta ?? ''),
-              thought: cur.thought,
-              turn: p.turn ?? cur.turn,
+              turn: nextTurn,
+              seq: typeof p.seq === 'number' ? p.seq : cur.seq,
             },
           };
         });
@@ -459,18 +581,63 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     es.addEventListener('thought.delta', (ev) => {
       try {
         const parsed = JSON.parse((ev as MessageEvent).data) as {
-          payload?: { turn?: number; delta?: string; accumulated?: string };
+          payload?: { turn?: number; delta?: string; accumulated?: string; seq?: number };
         };
         const p = parsed.payload;
         if (!p) return;
         setLiveStreamByRun((prev) => {
-          const cur = prev[streamingRunId] ?? { content: '', thought: '', turn: p.turn ?? 0 };
+          const prevCur = prev[streamingRunId];
+          const nextTurn = p.turn ?? prevCur?.turn ?? 0;
+          const sameTurn = prevCur !== undefined && prevCur.turn === nextTurn;
+          const cur = sameTurn
+            ? prevCur
+            : { content: '', thought: '', turn: nextTurn, seq: undefined, toolCalls: [] };
+          if (sameTurn && typeof p.seq === 'number' && typeof cur.seq === 'number' && p.seq <= cur.seq) {
+            return prev;
+          }
           return {
             ...prev,
             [streamingRunId]: {
-              content: cur.content,
+              ...cur,
               thought: typeof p.accumulated === 'string' ? p.accumulated : cur.thought + (p.delta ?? ''),
-              turn: p.turn ?? cur.turn,
+              turn: nextTurn,
+              seq: typeof p.seq === 'number' ? p.seq : cur.seq,
+            },
+          };
+        });
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('tool.delta', (ev) => {
+      try {
+        const parsed = JSON.parse((ev as MessageEvent).data) as {
+          payload?: {
+            turn?: number;
+            seq?: number;
+            toolCalls?: Array<{ index: number; id: string; name: string; argBytes: number }>;
+          };
+        };
+        const p = parsed.payload;
+        if (!p || !Array.isArray(p.toolCalls)) return;
+        setLiveStreamByRun((prev) => {
+          const prevCur = prev[streamingRunId];
+          const nextTurn = p.turn ?? prevCur?.turn ?? 0;
+          const sameTurn = prevCur !== undefined && prevCur.turn === nextTurn;
+          const cur = sameTurn
+            ? prevCur
+            : { content: '', thought: '', turn: nextTurn, seq: undefined, toolCalls: [] };
+          if (sameTurn && typeof p.seq === 'number' && typeof cur.seq === 'number' && p.seq <= cur.seq) {
+            return prev;
+          }
+          return {
+            ...prev,
+            [streamingRunId]: {
+              ...cur,
+              turn: nextTurn,
+              seq: typeof p.seq === 'number' ? p.seq : cur.seq,
+              toolCalls: p.toolCalls,
             },
           };
         });
@@ -520,9 +687,9 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     es.addEventListener('memory.gated', refresh);
     es.addEventListener('approval.requested', () => {
       clearLive();
-      refresh();
+      refreshNow();
     });
-    es.addEventListener('approval.resolved', refresh);
+    es.addEventListener('approval.resolved', refreshNow);
     es.addEventListener('budget.updated', refresh);
     es.addEventListener('plan.updated', refresh);
     es.addEventListener('ledger.updated', refresh);
@@ -539,43 +706,54 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
         delete next[streamingRunId];
         return next;
       });
-      refresh();
+      refreshNow();
       onSessionsMutated();
       setTimeout(() => {
-        loadThread(selectedSessionId);
+        void loadThread(selectedSessionId, { revalidateOnly: true });
         onSessionsMutated();
       }, 900);
       es.close();
     });
     es.addEventListener('run.failed', () => {
       clearLive();
-      refresh();
+      refreshNow();
       es.close();
     });
     es.addEventListener('run.cancelled', () => {
       clearLive();
-      refresh();
+      refreshNow();
       es.close();
     });
 
-    return () => es.close();
+    return () => {
+      if (refreshTimer !== null) clearTimeout(refreshTimer);
+      es.close();
+    };
   }, [streamingRunId, selectedSessionId]);
 
-  // Smart sticky auto-scroll during token streaming
-  useEffect(() => {
+  // Smart burst-proof sticky auto-scroll during token streaming
+  useLayoutEffect(() => {
     if (!streamingRunId || !isNearBottomRef.current) return;
     const container = scrollContainerRef.current;
     if (!container) return;
-    container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
+    container.scrollTop = container.scrollHeight;
+    lastMainScrollTopRef.current = container.scrollTop;
   }, [liveStreamByRun, threadItems.length, streamingRunId]);
 
   const handleThreadScroll = () => {
     const el = scrollContainerRef.current;
     if (!el) return;
     const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const near = distFromBottom < 96;
-    isNearBottomRef.current = near;
-    setShowScrollBottom(!near && distFromBottom > 180);
+    if (el.scrollTop < lastMainScrollTopRef.current - 6 && distFromBottom > 96) {
+      isNearBottomRef.current = false;
+      setShowScrollBottom(distFromBottom > 180);
+    } else if (distFromBottom < 96) {
+      isNearBottomRef.current = true;
+      setShowScrollBottom(false);
+    } else if (!isNearBottomRef.current) {
+      setShowScrollBottom(distFromBottom > 180);
+    }
+    lastMainScrollTopRef.current = el.scrollTop;
   };
 
   const scrollToBottomSmooth = () => {
@@ -590,6 +768,51 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
     if (threadItems.length === 0) return null;
     return threadItems.find((i) => i.run.id === activeRunId) ?? threadItems[threadItems.length - 1]!;
   }, [threadItems, activeRunId]);
+
+  // Lazy-load heavy /wire payloads ONLY when user opens the Telemetry Context inspector
+  useEffect(() => {
+    if (!selectedSessionId || !showRightPane || rightTab !== 'telemetry' || telemetrySub !== 'context') {
+      return;
+    }
+    const loadKey = `${selectedSessionId}:${activeItem?.run.id ?? ''}:${activeItem?.run.stepCount ?? 0}`;
+    if (wireLoadedKeyRef.current === loadKey) return;
+    let cancelled = false;
+    api
+      .listSessionWire(selectedSessionId)
+      .then((wireRes) => {
+        if (cancelled) return;
+        const groupedWire: Record<string, LlmWireExchange[]> = {};
+        for (const ex of wireRes.exchanges) {
+          if (!groupedWire[ex.runId]) groupedWire[ex.runId] = [];
+          groupedWire[ex.runId]!.push(ex);
+        }
+        setWireByRun(groupedWire);
+        wireLoadedKeyRef.current = loadKey;
+      })
+      .catch(() => {
+        // ignore lazy wire errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSessionId, showRightPane, rightTab, telemetrySub, activeItem?.run.id, activeItem?.run.stepCount]);
+
+  // Memoize timeline construction per run so live token streaming never re-merges 1000+ steps
+  const timelinesByRun = useMemo(() => {
+    const map: Record<string, TimelineBlock[]> = {};
+    for (const item of threadItems) {
+      map[item.run.id] = buildRunTimeline({
+        runId: item.run.id,
+        steps: item.steps,
+        finalOutput: item.run.finalOutput,
+        wireExchanges: wireByRun[item.run.id],
+        ephemeralReplies: ephemeralRepliesByRun[item.run.id],
+        toolDisplayNames,
+        lang,
+      });
+    }
+    return map;
+  }, [threadItems, wireByRun, ephemeralRepliesByRun, toolDisplayNames, lang]);
 
   const activeContextDiag = useMemo(() => {
     if (!activeItem) return null;
@@ -1765,16 +1988,9 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                   const isRunning = run.status === 'running';
                   const liveContent = isRunning ? live?.content || '' : '';
                   const liveThought = isRunning ? live?.thought || '' : '';
+                  const liveToolCalls = isRunning ? live?.toolCalls || [] : [];
                   const isThoughtExpanded = liveThoughtOpen[run.id] ?? true;
-                  const timeline = buildRunTimeline({
-                    runId: run.id,
-                    steps,
-                    finalOutput: run.finalOutput,
-                    wireExchanges: wireByRun[run.id],
-                    ephemeralReplies: ephemeralRepliesByRun[run.id],
-                    toolDisplayNames,
-                    lang,
-                  });
+                  const timeline = timelinesByRun[run.id] ?? [];
                   const lastWaveId = [...timeline].reverse().find((b) => b.kind === 'trace_wave')?.id ?? null;
 
                   return (
@@ -1944,10 +2160,9 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                                 </button>
                               </div>
 
-                              <div className="accordion-grid" data-open={waveOpen ? 'true' : 'false'}>
-                                <div>
-                                  <div className="pl-3 ml-2 border-l border-[var(--border-subtle)] space-y-1.5 py-1">
-                                    {block.items.map((entry) => {
+                              {waveOpen && (
+                                <div className="pl-3 ml-2 border-l border-[var(--border-subtle)] space-y-1.5 py-1 animate-view-in">
+                                  {block.items.map((entry) => {
                                       if (entry.kind === 'tool') {
                                         const isExpanded =
                                           expandedSteps[entry.id] ??
@@ -2036,57 +2251,55 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                                               </div>
                                             </div>
 
-                                            <div className="accordion-grid" data-open={isExpanded ? 'true' : 'false'}>
-                                              <div>
-                                                <div className="px-3.5 py-3 hairline-t bg-[var(--bg-recessed)] space-y-2.5">
-                                                  <div className="space-y-1">
-                                                    <div className="text-[11px] font-medium text-[var(--ink-muted)]">
-                                                      {bi('调用参数', 'Arguments')}
+                                            {isExpanded && (
+                                              <div className="px-3.5 py-3 hairline-t bg-[var(--bg-recessed)] space-y-2.5 animate-view-in">
+                                                <div className="space-y-1">
+                                                  <div className="text-[11px] font-medium text-[var(--ink-muted)]">
+                                                    {bi('调用参数', 'Arguments')}
+                                                  </div>
+                                                  <pre className="font-mono-tech text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--ink-primary)] m-0 max-h-40 overflow-auto">
+                                                    {entry.argsText}
+                                                  </pre>
+                                                </div>
+                                                {entry.safetyJudge && (
+                                                  <div className="pt-2 hairline-t space-y-1">
+                                                    <div className="text-[11px] font-medium text-[var(--accent-primary)]">
+                                                      {bi('智能安全审查', 'AI Safety Judge')}
+                                                      {entry.safetyJudge.riskScore !== null
+                                                        ? ` (${entry.safetyJudge.riskScore}/100)`
+                                                        : ''}
                                                     </div>
-                                                    <pre className="font-mono-tech text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--ink-primary)] m-0 max-h-40 overflow-auto">
-                                                      {entry.argsText}
+                                                    <div className="text-[12px] leading-relaxed text-[var(--ink-secondary)]">
+                                                      {entry.safetyJudge.reason}
+                                                    </div>
+                                                  </div>
+                                                )}
+                                                {entry.policyNote && !entry.safetyJudge && (
+                                                  <div className="pt-2 hairline-t space-y-1">
+                                                    <div className="text-[11px] font-medium text-[var(--accent-warn)]">
+                                                      {bi('策略记录', 'Policy')}
+                                                    </div>
+                                                    <pre className="font-mono-tech text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--ink-secondary)] m-0">
+                                                      {entry.policyNote}
                                                     </pre>
                                                   </div>
-                                                  {entry.safetyJudge && (
-                                                    <div className="pt-2 hairline-t space-y-1">
-                                                      <div className="text-[11px] font-medium text-[var(--accent-primary)]">
-                                                        {bi('智能安全审查', 'AI Safety Judge')}
-                                                        {entry.safetyJudge.riskScore !== null
-                                                          ? ` (${entry.safetyJudge.riskScore}/100)`
-                                                          : ''}
-                                                      </div>
-                                                      <div className="text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-                                                        {entry.safetyJudge.reason}
-                                                      </div>
-                                                    </div>
-                                                  )}
-                                                  {entry.policyNote && !entry.safetyJudge && (
-                                                    <div className="pt-2 hairline-t space-y-1">
-                                                      <div className="text-[11px] font-medium text-[var(--accent-warn)]">
-                                                        {bi('策略记录', 'Policy')}
-                                                      </div>
-                                                      <pre className="font-mono-tech text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--ink-secondary)] m-0">
-                                                        {entry.policyNote}
-                                                      </pre>
-                                                    </div>
-                                                  )}
-                                                  <div className="pt-2 hairline-t space-y-1">
-                                                    <div className="text-[11px] font-medium text-[var(--ink-muted)]">
-                                                      {bi('返回结果', 'Result')}
-                                                    </div>
-                                                    {entry.resultText !== null ? (
-                                                      <pre className="font-mono-tech text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--ink-primary)] m-0 max-h-60 overflow-auto">
-                                                        {entry.resultText}
-                                                      </pre>
-                                                    ) : (
-                                                      <div className="text-[12px] text-[var(--ink-muted)]">
-                                                        {bi('执行中...', 'Running...')}
-                                                      </div>
-                                                    )}
+                                                )}
+                                                <div className="pt-2 hairline-t space-y-1">
+                                                  <div className="text-[11px] font-medium text-[var(--ink-muted)]">
+                                                    {bi('返回结果', 'Result')}
                                                   </div>
+                                                  {entry.resultText !== null ? (
+                                                    <pre className="font-mono-tech text-[11.5px] leading-relaxed whitespace-pre-wrap break-words text-[var(--ink-primary)] m-0 max-h-60 overflow-auto">
+                                                      {entry.resultText}
+                                                    </pre>
+                                                  ) : (
+                                                    <div className="text-[12px] text-[var(--ink-muted)]">
+                                                      {bi('执行中...', 'Running...')}
+                                                    </div>
+                                                  )}
                                                 </div>
                                               </div>
-                                            </div>
+                                            )}
                                           </div>
                                         );
                                       }
@@ -2125,21 +2338,18 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                                               </span>
                                             )}
                                           </div>
-                                          <div className="accordion-grid" data-open={isExpanded ? 'true' : 'false'}>
-                                            <div>
-                                              <div className="px-3 py-2.5 hairline-t bg-[var(--bg-recessed)]">
-                                                <pre className="font-mono-tech text-[12px] leading-relaxed whitespace-pre-wrap break-words text-[var(--ink-primary)] m-0 max-h-56 overflow-auto">
-                                                  {step.content}
-                                                </pre>
-                                              </div>
+                                          {isExpanded && (
+                                            <div className="px-3 py-2.5 hairline-t bg-[var(--bg-recessed)] animate-view-in">
+                                              <pre className="font-mono-tech text-[12px] leading-relaxed whitespace-pre-wrap break-words text-[var(--ink-primary)] m-0 max-h-56 overflow-auto">
+                                                {step.content}
+                                              </pre>
                                             </div>
-                                          </div>
+                                          )}
                                         </div>
                                       );
                                     })}
                                   </div>
-                                </div>
-                              </div>
+                              )}
                             </div>
                           );
                         }
@@ -2300,35 +2510,22 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                         </div>
                       ))}
 
-                      {/* 实时思考流（适配推理模型的 reasoning_content） */}
+                      {/* 实时思考流（适配推理模型的 reasoning_content，支持自动滚底与防突发卡顿） */}
                       {liveThought && (
-                        <div className="surface-card rounded-xl overflow-hidden animate-message-in">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setLiveThoughtOpen((prev) => ({ ...prev, [run.id]: !isThoughtExpanded }));
-                            }}
-                            className="w-full px-3.5 py-2 flex items-center justify-between gap-2 text-[12px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
-                          >
-                            <span className="inline-flex items-center gap-2 font-medium">
-                              <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-primary)] animate-pulse-dot" />
-                              {bi('正在深度思考...', 'Thinking...')}
-                            </span>
-                            <ChevronRight
-                              className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                                isThoughtExpanded ? 'rotate-90' : ''
-                              }`}
-                            />
-                          </button>
-                          <div className="accordion-grid" data-open={isThoughtExpanded ? 'true' : 'false'}>
-                            <div>
-                              <div className="px-3.5 py-2.5 hairline-t bg-[var(--bg-recessed)]/70 text-[12.5px] text-[var(--ink-secondary)] whitespace-pre-wrap leading-relaxed max-h-48 overflow-y-auto">
-                                {liveThought}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
+                        <LiveThoughtCard
+                          thought={liveThought}
+                          isActiveThinking={!liveContent && liveToolCalls.length === 0}
+                          expanded={isThoughtExpanded}
+                          onToggle={() =>
+                            setLiveThoughtOpen((prev) => ({ ...prev, [run.id]: !isThoughtExpanded }))
+                          }
+                          titleActive={bi('正在深度思考...', 'Thinking...')}
+                          titleDone={bi('思考过程', 'Thought process')}
+                          charCountLabel={tf('{count} 字', '{count} chars', {
+                            count: liveThought.length.toLocaleString(),
+                          })}
+                          jumpLatestLabel={bi('最新', 'Latest')}
+                        />
                       )}
 
                       {/* 当前轮次实时流式正文 */}
@@ -2338,8 +2535,31 @@ export const WorkbenchPage: React.FC<WorkbenchPageProps> = ({
                         </div>
                       )}
 
+                      {/* 实时工具调用参数流式构造进度（解决长工具 JSON 生成期假死） */}
+                      {liveToolCalls.length > 0 && (
+                        <div className="surface-card rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-[12px] text-[var(--ink-secondary)] animate-message-in">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent-signal)] animate-pulse-dot shrink-0" />
+                          <span className="font-medium">{bi('正在构造工具调用', 'Preparing tool call')}</span>
+                          {liveToolCalls.map((tc) => (
+                            <span
+                              key={`${tc.index}-${tc.id}`}
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[var(--bg-recessed)] text-[var(--ink-primary)] font-mono-tech text-[11.5px]"
+                            >
+                              <span>
+                                {lang === 'zh-CN' ? toolDisplayNames[tc.name] || tc.name : tc.name}
+                              </span>
+                              {tc.argBytes > 0 && (
+                                <span className="text-[var(--ink-muted)]">
+                                  · {formatFileSizeShort(tc.argBytes)}
+                                </span>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
                       {/* 尚未吐出本轮 Token 时的温和等待态 */}
-                      {isRunning && !liveContent && !liveThought && pendingApprovals.length === 0 && (
+                      {isRunning && !liveContent && !liveThought && liveToolCalls.length === 0 && pendingApprovals.length === 0 && (
                         <div className="inline-flex items-center gap-2 px-1 py-1 text-[13px] text-[var(--ink-muted)]">
                           <span className="w-2 h-2 rounded-full bg-[var(--accent-primary)] animate-pulse-dot" />
                           <span>
