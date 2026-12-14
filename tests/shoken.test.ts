@@ -1803,6 +1803,7 @@ describe('Shoken Agent Harness End-to-End', () => {
       assert.equal(statusData.networkStatus.source, 'direct');
     } finally {
       app.updateProviderConfig({ proxyMode: 'direct' });
+      await app.mcp.reconnectStdioServers();
       proxyServer.close();
       directServer.close();
     }

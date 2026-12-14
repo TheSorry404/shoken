@@ -814,6 +814,19 @@ rl.on('line', (line) => {
     return;
   }
 
+  if (req.method === 'shoken/update_env') {
+    const incoming = (req.params?.env ?? {}) as Record<string, string | null>;
+    for (const [k, v] of Object.entries(incoming)) {
+      if (v === null || v === undefined) {
+        delete process.env[k];
+      } else {
+        process.env[k] = String(v);
+      }
+    }
+    send({ jsonrpc: '2.0', id: req.id ?? null, result: { ok: true } });
+    return;
+  }
+
   if (req.method === 'tools/list') {
     send({ jsonrpc: '2.0', id: req.id ?? null, result: { tools: TOOLS } });
     return;

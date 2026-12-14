@@ -205,7 +205,7 @@ export function createHttpApp(app: ShokenApp, options: HttpAppOptions = {}): Hon
     const mcpStatuses = app.mcp.listStatuses();
     return c.json({
       status: 'ok',
-      version: '0.4.6',
+      version: '0.4.7',
       provider: cfg.provider,
       model: cfg.model,
       stats: {

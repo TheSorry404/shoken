@@ -364,7 +364,36 @@ export class McpHub {
         }
         for (const cfg of configs) {
           if (this.closed) return;
-          if (!this.connections.has(cfg.id)) continue;
+          const existing = this.connections.get(cfg.id);
+          if (!existing) continue;
+          // Update terminal server's proxy env in-place without killing running background jobs
+          if (cfg.id === 'terminal' && existing instanceof StdioMcpConnection && existing.connected && this.envFactory) {
+            try {
+              const nextEnv = this.envFactory();
+              const keys = [
+                'HTTP_PROXY',
+                'HTTPS_PROXY',
+                'http_proxy',
+                'https_proxy',
+                'ALL_PROXY',
+                'all_proxy',
+                'NO_PROXY',
+                'no_proxy',
+                'NODE_USE_ENV_PROXY',
+                'SHOKEN_PROXY_MODE',
+                'SHOKEN_PROXY_URL',
+                'SHOKEN_PROXY_BYPASS',
+              ];
+              const patch: Record<string, string | null> = {};
+              for (const k of keys) {
+                patch[k] = nextEnv[k] ?? null;
+              }
+              await existing.request('shoken/update_env', { env: patch }, 3_000);
+              continue;
+            } catch {
+              // Fall back to standard reconnect if server does not support in-place env update
+            }
+          }
           try {
             await this.connectServer(cfg);
           } catch {
